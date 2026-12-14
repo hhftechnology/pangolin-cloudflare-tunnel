@@ -701,3 +701,24 @@ func TestResultAndHasSSO(t *testing.T) {
 		t.Error("hasSSO")
 	}
 }
+
+func TestSettleDNS(t *testing.T) {
+	hosts := []Host{
+		{Hostname: "a.example.com", DNS: DNSCreate},
+		{Hostname: "b.example.com", DNS: DNSUpdate},
+		{Hostname: "c.example.com", DNS: DNSConflict},
+		{Hostname: "d.example.com", DNS: DNSCreate},
+	}
+	settleDNS(hosts, []store.Operation{
+		{Kind: "ingress", Action: "update", Target: "tunnel ingress", Result: "success"},
+		{Kind: "dns", Action: "create", Target: "a.example.com", Result: "success"},
+		{Kind: "dns", Action: "update", Target: "b.example.com", Result: "failed"},
+		{Kind: "dns", Action: "skip", Target: "c.example.com", Result: "skipped"},
+	})
+	want := []string{DNSOK, DNSError, DNSConflict, DNSCreate}
+	for i, h := range hosts {
+		if h.DNS != want[i] {
+			t.Errorf("%s: DNS %q, want %q", h.Hostname, h.DNS, want[i])
+		}
+	}
+}

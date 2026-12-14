@@ -104,11 +104,15 @@ export async function resetTraefik() {
   );
 }
 
-/** Fails the test on CSP violations and on errors the page logs. */
+/**
+ * Fails the test on CSP violations and on errors the page logs. Chromium logs
+ * every 4xx answer; 400, 401, 403 and 409 are answers the dashboard shows to
+ * the user, so they are expected in some tests.
+ */
 export function watchConsole(page: Page) {
   const problems: string[] = [];
   page.on("console", (m) => {
-    if (m.type() === "error" && !/status of 40[139]/.test(m.text()))
+    if (m.type() === "error" && !/status of 40[0139]/.test(m.text()))
       problems.push(m.text());
   });
   page.on("pageerror", (e) => problems.push(e.message));

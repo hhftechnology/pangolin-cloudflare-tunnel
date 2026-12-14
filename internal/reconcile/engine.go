@@ -294,6 +294,7 @@ func (e *Engine) Sync(ctx context.Context, trigger string, routers []traefik.Rou
 	}
 	run.Operations = Apply(ctx, e.cf, e.cfg, p, e.log)
 	run.FinishedAt = e.now().UTC()
+	settleDNS(p.Hosts, run.Operations)
 	for _, h := range p.Hosts {
 		if h.Status == StatusPublished {
 			run.Published++
@@ -322,6 +323,28 @@ func (e *Engine) Sync(ctx context.Context, trigger string, routers []traefik.Rou
 	}
 	e.log.Info("sync finished", attrs...)
 	return run, nil
+}
+
+// settleDNS moves each host's planned DNS state to what the sync did, so
+// the dashboard shows a record as ready once it was created or updated.
+func settleDNS(hosts []Host, ops []store.Operation) {
+	done := map[string]string{}
+	for _, op := range ops {
+		if op.Kind != "dns" || (op.Action != "create" && op.Action != "update") {
+			continue
+		}
+		switch op.Result {
+		case "success":
+			done[op.Target] = DNSOK
+		case "failed":
+			done[op.Target] = DNSError
+		}
+	}
+	for i := range hosts {
+		if state, ok := done[hosts[i].Hostname]; ok && (hosts[i].DNS == DNSCreate || hosts[i].DNS == DNSUpdate) {
+			hosts[i].DNS = state
+		}
+	}
 }
 
 func (e *Engine) setSyncing(v bool) {

@@ -83,6 +83,12 @@ func TestEndToEndAgainstFakes(t *testing.T) {
 	if got := names(cf.Ingress()); !slices.Equal(got, want) {
 		t.Fatalf("ingress\n got %v\nwant %v", got, want)
 	}
+	// The dashboard shows every published hostname's record as ready.
+	for _, h := range e.Status().Hosts {
+		if h.Status == reconcile.StatusPublished && h.DNS != reconcile.DNSOK {
+			t.Errorf("%s: DNS state %q after the sync, want %q", h.Hostname, h.DNS, reconcile.DNSOK)
+		}
+	}
 	// Other tunnel settings survive.
 	if string(cf.Config()["warp-routing"]) != `{"enabled":false}` {
 		t.Error("warp-routing was dropped")

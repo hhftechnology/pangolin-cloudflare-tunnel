@@ -254,7 +254,7 @@ function Dashboard({
           <button
             type="button"
             className="mode"
-            aria-label={dark ? "Use light theme" : "Use dark theme"}
+            aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
             onClick={() => setDark(!dark)}
           >
             {dark ? <Sun size={16} /> : <Moon size={16} />}

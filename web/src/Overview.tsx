@@ -132,31 +132,33 @@ export function Overview({ ui }: { ui: Ui }) {
         <Banner key={w} type="warning" title={w} />
       ))}
 
-      <section className="totals counts" aria-label="Summary">
-        <div>
-          <dt className="line tight">
-            <Globe size={14} /> Hostnames found
-          </dt>
-          <dd>{c.total}</dd>
-        </div>
-        <div>
-          <dt className="line tight">
-            <CircleCheck size={14} /> Published
-          </dt>
-          <dd>{c.published}</dd>
-        </div>
-        <div>
-          <dt className="line tight">
-            <CircleX size={14} /> Need attention
-          </dt>
-          <dd>{c.attention}</dd>
-        </div>
-        <div>
-          <dt className="line tight">
-            <Route size={14} /> {sourceName} routers
-          </dt>
-          <dd>{status.routers}</dd>
-        </div>
+      <section aria-label="Summary">
+        <dl className="totals counts">
+          <div>
+            <dt className="line tight">
+              <Globe size={14} /> Hostnames found
+            </dt>
+            <dd>{c.total}</dd>
+          </div>
+          <div>
+            <dt className="line tight">
+              <CircleCheck size={14} /> Published
+            </dt>
+            <dd>{c.published}</dd>
+          </div>
+          <div>
+            <dt className="line tight">
+              <CircleX size={14} /> Need attention
+            </dt>
+            <dd>{c.attention}</dd>
+          </div>
+          <div>
+            <dt className="line tight">
+              <Route size={14} /> {sourceName} routers
+            </dt>
+            <dd>{status.routers}</dd>
+          </div>
+        </dl>
       </section>
 
       <section className="metrics" aria-label="Health">
