@@ -93,8 +93,9 @@ func (e *Engine) Status() Status {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	s := e.status
-	s.Hosts = append([]Host(nil), s.Hosts...)
-	s.Warnings = append([]string(nil), s.Warnings...)
+	// Never nil, so the dashboard gets [] rather than null.
+	s.Hosts = append([]Host{}, s.Hosts...)
+	s.Warnings = append([]string{}, s.Warnings...)
 	if s.Tunnel != nil {
 		t := *s.Tunnel
 		s.Tunnel = &t
@@ -235,7 +236,30 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 		p.DNS = dns
 	}
 	p.Warnings = append(p.Warnings, warnings...)
+	p.fill()
 	return p, nil
+}
+
+// fill replaces nil lists so the plan encodes them as [] rather than null.
+func (p *Plan) fill() {
+	if p.Hosts == nil {
+		p.Hosts = []Host{}
+	}
+	if p.Ingress == nil {
+		p.Ingress = []cloudflare.IngressRule{}
+	}
+	if p.IngressAdded == nil {
+		p.IngressAdded = []string{}
+	}
+	if p.IngressRemoved == nil {
+		p.IngressRemoved = []string{}
+	}
+	if p.DNS == nil {
+		p.DNS = []DNSChange{}
+	}
+	if p.Warnings == nil {
+		p.Warnings = []string{}
+	}
 }
 
 // SyncNow reads routers and syncs, even when nothing changed.

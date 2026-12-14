@@ -182,3 +182,69 @@ func TestFakeCloudflareRejectsBadToken(t *testing.T) {
 		t.Error("bad token accepted")
 	}
 }
+
+// nulls lists JSON paths that hold null. The dashboard maps over lists, so a
+// nil Go slice reaching it as null breaks the page.
+func nulls(t *testing.T, v any) []string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	var walk func(any, string)
+	walk = func(x any, path string) {
+		switch x := x.(type) {
+		case nil:
+			out = append(out, path)
+		case map[string]any:
+			for k, v := range x {
+				walk(v, path+"."+k)
+			}
+		case []any:
+			for _, v := range x {
+				walk(v, path+"[]")
+			}
+		}
+	}
+	walk(doc, "")
+	return out
+}
+
+func TestDashboardDataHasNoNullLists(t *testing.T) {
+	e, _, tr := setup(t, true)
+	ctx := context.Background()
+
+	// Before the first poll, and again with nothing to change after a sync.
+	if n := nulls(t, e.Status()); len(n) > 0 {
+		t.Errorf("status before the first poll has null at %v", n)
+	}
+	if _, err := e.SyncNow(ctx, reconcile.TriggerManual); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Preview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := nulls(t, p); len(n) > 0 {
+		t.Errorf("plan without changes has null at %v", n)
+	}
+	st := e.Status()
+	st.Tunnel = nil // a tunnel that hasn't been read yet is null on purpose
+	if n := nulls(t, st); len(n) > 0 {
+		t.Errorf("status after a sync has null at %v", n)
+	}
+
+	// With no routers at all.
+	tr.SetRouters(nil)
+	if p, err = e.Preview(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := nulls(t, p); len(n) > 0 {
+		t.Errorf("plan without routers has null at %v", n)
+	}
+}
