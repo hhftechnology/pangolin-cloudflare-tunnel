@@ -112,7 +112,7 @@ test("publishes Pangolin's routers, replaces existing records and removes stale 
   await signIn(page);
   await open(page, "Services");
   await expect(hostRow(page, "grafana.example.com")).toContainText(
-    "Pangolin SSO",
+    "Pangolin auth",
   );
   await expect(hostRow(page, "grafana.example.com")).toContainText("DNS ready");
   await expect(hostRow(page, "docs.example.com")).toContainText(

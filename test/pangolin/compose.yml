@@ -1,0 +1,120 @@
+# A real Pangolin 1.28.3 stack for the integration tests, laid out like the
+# installer's: Pangolin, Gerbil, and Traefik sharing Gerbil's network. Two
+# copies of this service read it, one through Traefik's API and one straight
+# from Pangolin, and each writes to its own fake Cloudflare. Nothing reaches
+# Cloudflare, and no port is published beyond loopback.
+#
+#   docker compose -f test/pangolin/compose.yml up -d --build --wait
+#   go test -tags pangolin -count=1 -v ./test/pangolin
+#   docker compose -f test/pangolin/compose.yml down -v
+name: pct-pangolin-test
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-tunnel-env: &tunnel-env
+  CLOUDFLARE_API_TOKEN: fake-token
+  CLOUDFLARE_ACCOUNT_ID: acct0000000000000000000000000001
+  CLOUDFLARE_TUNNEL_ID: 6ff42ae2-765d-4adf-8112-31c55c1551ef
+  CLOUDFLARE_ZONE_IDS: zone-example-com
+  DOMAIN_NAMES: example.com
+  TRAEFIK_SERVICE_ENDPOINT: https://gerbil:443
+  TRAEFIK_ENTRYPOINTS: websecure
+  SKIP_TLS_ROUTES: "false"
+  POLL_INTERVAL: 2s
+  DASHBOARD_PASSWORD: test-stack-placeholder-password
+
+services:
+  pangolin:
+    image: docker.io/fosrl/pangolin:1.28.3
+    environment:
+      # 32 characters of [a-z0-9], so the test can create the first admin.
+      PANGOLIN_SETUP_TOKEN: pcttestsetuptoken000000000000001
+    volumes:
+      - ./config/config.yml:/app/config/config.yml:ro
+      - pangolin-db:/app/config/db
+    ports:
+      - 127.0.0.1:13000:3000
+      - 127.0.0.1:13001:3001
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  gerbil:
+    image: docker.io/fosrl/gerbil:1.6.1
+    depends_on:
+      pangolin:
+        condition: service_healthy
+    command:
+      - --reachableAt=http://gerbil:3004
+      - --generateAndSaveKeyTo=/var/config/key
+      - --remoteConfig=http://pangolin:3001/api/v1/
+    volumes:
+      - gerbil-config:/var/config
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    ports:
+      # Traefik's API, which shares this container's network.
+      - 127.0.0.1:18380:8080
+
+  traefik:
+    image: docker.io/traefik:v3.7.20
+    network_mode: service:gerbil
+    depends_on:
+      pangolin:
+        condition: service_healthy
+      gerbil:
+        condition: service_started
+    command: [--configFile=/etc/traefik/traefik_config.yml]
+    volumes:
+      - ./traefik:/etc/traefik:ro
+      - traefik-acme:/letsencrypt
+
+  cf-traefik:
+    <<: *hardened
+    build: { context: ../.., target: fakes }
+    command: [-demo=false]
+    ports: [127.0.0.1:18181:18081]
+
+  cf-pangolin:
+    <<: *hardened
+    build: { context: ../.., target: fakes }
+    command: [-demo=false]
+    ports: [127.0.0.1:18281:18081]
+
+  tunnel-traefik:
+    <<: *hardened
+    build: { context: ../.., args: { VERSION: pangolin-test } }
+    depends_on: [cf-traefik, traefik]
+    environment:
+      <<: *tunnel-env
+      CLOUDFLARE_API_BASE_URL: http://cf-traefik:18081
+      TRAEFIK_API_ENDPOINT: http://gerbil:8080
+    tmpfs: [/data:uid=65532,gid=65532,mode=0700]
+
+  tunnel-pangolin:
+    <<: *hardened
+    build: { context: ../.., args: { VERSION: pangolin-test } }
+    depends_on:
+      cf-pangolin:
+        condition: service_started
+      pangolin:
+        condition: service_healthy
+    environment:
+      <<: *tunnel-env
+      CLOUDFLARE_API_BASE_URL: http://cf-pangolin:18081
+      PANGOLIN_API_ENDPOINT: http://pangolin:3001/api/v1
+      PANGOLIN_API_TOKEN: test-stack-placeholder-config-token
+    tmpfs: [/data:uid=65532,gid=65532,mode=0700]
+
+volumes:
+  pangolin-db:
+  gerbil-config:
+  traefik-acme:
+
+networks:
+  default:
+    name: pct-pangolin-test

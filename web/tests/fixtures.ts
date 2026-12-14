@@ -15,23 +15,23 @@ export const host = (h: Partial<Host> & { hostname: string }): Host => ({
 export const hosts: Host[] = [
   host({
     hostname: "pangolin.example.com",
-    routers: ["api-router", "next-router"],
+    routers: ["api-router@file", "next-router@file", "ws-router@file"],
     pangolinUI: true,
     protected: false,
   }),
   host({
     hostname: "grafana.example.com",
-    routers: ["1-grafana-router"],
+    routers: ["1-Grafana-router@http"],
     protected: true,
   }),
   host({
     hostname: "media.example.com",
-    routers: ["2-media-router"],
+    routers: ["2-Jellyfin-router@http"],
     dns: "create",
   }),
   host({
     hostname: "vault.example.com",
-    routers: ["3-vault-router"],
+    routers: ["3-Vaultwarden-router@http"],
     status: "disabled",
     override: { disabled: true },
     reason: "Turned off in the dashboard",
@@ -39,7 +39,7 @@ export const hosts: Host[] = [
   }),
   host({
     hostname: "git.example.net",
-    routers: ["4-git-router"],
+    routers: ["4-Gitea-router@http"],
     status: "no-zone",
     reason: "No zone for this hostname",
     dns: "",

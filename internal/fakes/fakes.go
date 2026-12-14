@@ -401,24 +401,48 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// DemoRouters is a realistic Pangolin set of routers for demos and screenshots.
+// DemoRouters is the router list Traefik reports for a Pangolin 1.28.3
+// install, used for demos, screenshots and the end-to-end tests. Each
+// resource router is named key-Name-router, runs through the badger
+// middleware and has a -redirect twin on the web entrypoint, and the
+// dashboard's own routers come from Traefik's file provider.
 func DemoRouters() []traefik.Router {
-	mk := func(name, rule string, mw ...string) traefik.Router {
-		return traefik.Router{Name: name + "@http", Provider: "http", Service: name + "-service@http", Rule: rule,
-			Status: "enabled", EntryPoints: []string{"websecure"}, Middlewares: mw}
+	tls := &traefik.RouterTLS{CertResolver: "letsencrypt"}
+	file := func(name, rule, ep string, mw ...string) traefik.Router {
+		r := traefik.Router{Name: name + "@file", Provider: "file", Rule: rule, Status: "enabled",
+			EntryPoints: []string{ep}, Middlewares: mw, Service: "next-service@file"}
+		if ep == "websecure" {
+			r.TLS = tls
+		}
+		return r
 	}
-	return []traefik.Router{
-		mk("api-router", "Host(`pangolin.example.com`) && PathPrefix(`/api/v1`)"),
-		mk("next-router", "Host(`pangolin.example.com`) && !PathPrefix(`/api/v1`)"),
-		mk("1-grafana-router", "Host(`grafana.example.com`)", "badger@http"),
-		mk("2-jellyfin-router", "Host(`media.example.com`)"),
-		mk("3-nextcloud-router", "Host(`cloud.example.com`)", "badger@http"),
-		mk("4-homeassistant-router", "Host(`home.example.com`)", "badger@http"),
-		mk("5-vaultwarden-router", "Host(`vault.example.com`)"),
-		mk("6-gitea-router", "Host(`git.example.org`)", "badger@http"),
-		mk("7-internal-router", "Host(`internal.example.com`)"),
-		{Name: "8-paperless-router@http", Provider: "http", Rule: "Host(`docs.example.com`)", Status: "disabled", EntryPoints: []string{"websecure"}},
-		{Name: "1-grafana-router-redirect@http", Provider: "http", Rule: "Host(`grafana.example.com`)", Status: "enabled",
-			EntryPoints: []string{"web"}, Middlewares: []string{"redirect-to-https@file"}},
+	resource := func(key, name, rule, status string) []traefik.Router {
+		base := key + "-" + name
+		return []traefik.Router{
+			{Name: base + "-router@http", Provider: "http", Service: base + "-service@http", Rule: rule, Status: status,
+				EntryPoints: []string{"websecure"}, Middlewares: []string{"badger@http"}, Priority: 100, TLS: tls},
+			{Name: base + "-router-redirect@http", Provider: "http", Service: base + "-service@http", Rule: rule, Status: status,
+				EntryPoints: []string{"web"}, Middlewares: []string{"redirect-to-https@http"}, Priority: 100},
+		}
 	}
+	routers := []traefik.Router{
+		file("main-app-router-redirect", "Host(`pangolin.example.com`)", "web", "redirect-to-https@file", "badger@file"),
+		file("next-router", "Host(`pangolin.example.com`) && !PathPrefix(`/api/v1`)", "websecure", "badger@file"),
+		file("api-router", "Host(`pangolin.example.com`) && PathPrefix(`/api/v1`)", "websecure", "badger@file"),
+		file("ws-router", "Host(`pangolin.example.com`)", "websecure", "badger@file"),
+	}
+	for _, r := range [][]string{
+		{"1", "Grafana", "Host(`grafana.example.com`)", "enabled"},
+		{"2", "Jellyfin", "Host(`media.example.com`)", "enabled"},
+		{"3", "Nextcloud", "Host(`cloud.example.com`)", "enabled"},
+		{"4", "Home-Assistant", "Host(`home.example.com`)", "enabled"},
+		{"5", "Vaultwarden", "Host(`vault.example.com`)", "enabled"},
+		{"6", "Gitea", "Host(`git.example.org`)", "enabled"},
+		{"7", "Internal", "Host(`internal.example.com`)", "enabled"},
+		// A resource whose router Traefik rejected, for example a missing plugin.
+		{"8", "Paperless", "Host(`docs.example.com`)", "disabled"},
+	} {
+		routers = append(routers, resource(r[0], r[1], r[2], r[3])...)
+	}
+	return routers
 }

@@ -69,7 +69,7 @@ The dashboard is optional. Without `DASHBOARD_PASSWORD` the service runs headles
 
 ### Services
 
-Every hostname found in Pangolin or Traefik, with where it routes, whether Pangolin SSO protects it and whether its DNS record is ready. Filter for the ones that need attention, such as a hostname outside your zones or a DNS record that conflicts.
+Every hostname found in Pangolin or Traefik, with where it routes, whether requests pass Pangolin's auth check (the `badger` middleware, which applies each resource's SSO, password or PIN settings) and whether its DNS record is ready. Filter for the ones that need attention, such as a hostname outside your zones or a DNS record that conflicts.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/02-services.png">
@@ -140,7 +140,7 @@ Every setting is an environment variable. A setting marked *secret* can also be 
 | `DASHBOARD_ADDR` | `:8080` | Address the dashboard and `/healthz` listen on. |
 | `DASHBOARD_SECURE_COOKIE` | `false` | Set to `true` when you serve the dashboard over HTTPS. |
 | `PANGOLIN_API_TOKEN` | empty | Bearer token for `PANGOLIN_API_ENDPOINT`: the `traefik.config_token` from Pangolin's `config/config.yml`, if it has one. *Secret*. |
-| `SKIP_TLS_ROUTES` | `true` | Skip routers that have TLS settings. Pangolin's `websecure` routers have them, so set `false` to publish those. |
+| `SKIP_TLS_ROUTES` | `true` | Skip routers whose TLS settings name domains or options. Pangolin 1.28 adds TLS domains when `prefer_wildcard_cert` is on, so set `false` to publish those routers. |
 | `ORIGIN_NO_TLS_VERIFY` | `true` | Don't check Traefik's certificate. You can change it per hostname in the dashboard. |
 | `IGNORE_PATTERNS` | empty | Comma-separated regular expressions for hostnames to skip, such as `^jellyfin\.,^plex\.`. |
 | `ENABLE_DNS_CLEANUP` | `true` | Remove CNAMEs to this tunnel that no hostname uses any more. |
@@ -202,6 +202,7 @@ internal/reconcile         works out the desired state and applies it
 internal/store             dashboard settings and sync history in DATA_DIR
 internal/server            dashboard API, sign-in and security headers
 internal/fakes, cmd/fakes  stand-in Cloudflare and Traefik APIs for tests
+test/pangolin              a real Pangolin 1.28.3 stack and the test that drives it
 web/                       the dashboard
 ```
 
@@ -239,6 +240,25 @@ pnpm screenshots                           # refreshes docs/screenshots
 ```
 
 `pnpm e2e` starts the fake APIs and the service on loopback ports 18080 to 18082 by itself. To test the Kiri stack instead, run `E2E_BASE_URL=http://127.0.0.1:8080 E2E_PASSWORD=local-dev-password pnpm exec playwright test`.
+
+### Against a real Pangolin 1.28.3
+
+[`test/pangolin/compose.yml`](test/pangolin/compose.yml) starts Pangolin 1.28.3, Gerbil 1.6.1 and Traefik v3.7.20 as Pangolin's installer lays them out, plus two copies of the service: one reads Traefik's API, the other reads Pangolin's `traefik-config` with its `config_token`. Each writes to its own fake Cloudflare, and every port stays on loopback. The test makes the first admin, an organization, a local site and HTTP, wildcard and TCP resources through Pangolin's API, then checks what Traefik reports and what reached each fake Cloudflare. CI runs it on every push. On Kiri:
+
+```powershell
+wsl -d Debian --cd ~ -e bash -lc 'cd ~/github/pangolin-cloudflare-tunnel && docker compose -f test/pangolin/compose.yml up -d --build --wait && go test -tags pangolin -count=1 -v ./test/pangolin; docker compose -f test/pangolin/compose.yml down -v'
+```
+
+Start from a fresh stack each time, since the test creates the first admin. The community build of Pangolin refuses wildcard resources, so the test notes that and skips that case. What runs where:
+
+| Suite | Runs against |
+| --- | --- |
+| `go test ./...` | Recorded 1.28.3 output (`internal/traefik/testdata`) and fakes shaped like it |
+| `pnpm test` | The dashboard alone, with 1.28.3 router names in its fixtures |
+| `pnpm e2e`, `pnpm screenshots` | The real service, with fake Traefik and Cloudflare that report what 1.28.3 does |
+| `go test -tags pangolin ./test/pangolin` | Real Pangolin 1.28.3, Gerbil and Traefik, with a fake Cloudflare |
+
+Cloudflare is always a fake, so no test needs an account or touches real DNS.
 
 For dashboard work, run `go run ./cmd/fakes` and the service with the variables from `compose.dev.yml`, then `pnpm dev` in `web`. Vite forwards `/api` to the service on port 8080.
 

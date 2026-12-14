@@ -129,6 +129,7 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		classify(cfg, h, r.Disabled)
 	}
 
+	offEntry, offStatus := map[string][]string{}, map[string]bool{}
 	for _, router := range routers {
 		parsed, err := traefik.ParseRule(router.Rule)
 		protected := hasSSO(router.Middlewares)
@@ -146,9 +147,26 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 				}
 				continue
 			}
-			h.Routers = append(h.Routers, router.Name)
-			h.Protected = h.Protected || protected
 			h.PangolinUI = h.PangolinUI || pangolinUI(router.Name)
+			if !router.OnEntrypoint(cfg.TraefikEntrypoints) {
+				// Pangolin gives each resource a -redirect twin on the web
+				// entrypoint. List such routers only for a host that has no
+				// router on an allowed entrypoint.
+				offEntry[name] = append(offEntry[name], router.Name)
+				if !isNew {
+					continue
+				}
+				offStatus[name] = true
+			} else {
+				h.Routers = append(h.Routers, router.Name)
+				h.Protected = h.Protected || protected
+				if offStatus[name] {
+					// Traefik lists "x-router-redirect" before "x-router", so
+					// the router that counts can arrive second.
+					delete(offStatus, name)
+					isNew = true
+				}
+			}
 			if !isNew && h.Status == StatusPublished {
 				continue
 			}
@@ -162,6 +180,9 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 	hosts := make([]Host, 0, len(order))
 	for _, name := range order {
 		h := byName[name]
+		if h.Source != "manual" && len(h.Routers) == 0 {
+			h.Routers = offEntry[name]
+		}
 		if h.Source != "manual" {
 			if h.Status == StatusPublished {
 				classify(cfg, h, false)

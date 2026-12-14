@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -258,7 +259,8 @@ func TestDesiredStatuses(t *testing.T) {
 	if h := hostByName(t, hosts, "app.example.com"); !h.Protected || h.ZoneID != "zone1" {
 		t.Errorf("app: %+v", h)
 	}
-	if h := hostByName(t, hosts, "web.example.com"); !slices.Equal(h.Routers, []string{"web", "web2"}) {
+	// The router on another entrypoint is left out of the list.
+	if h := hostByName(t, hosts, "web.example.com"); !slices.Equal(h.Routers, []string{"web2"}) {
 		t.Errorf("web routers: %v", h.Routers)
 	}
 	if !slices.IsSortedFunc(hosts, func(a, b Host) int { return cmpString(a.Hostname, b.Hostname) }) {
@@ -840,4 +842,43 @@ func TestDesiredWildcardResource(t *testing.T) {
 		return
 	}
 	t.Fatalf("no wildcard route in %v", hostNames(ingress))
+}
+
+// Pangolin 1.28.3 gives each resource a -redirect twin on the web entrypoint,
+// and Traefik lists it first. The websecure router decides the status.
+func TestDesiredRedirectTwin(t *testing.T) {
+	cfg := testConfig()
+	twin := func(name, status string) []traefik.Router {
+		rule := "Host(`" + strings.ToLower(name) + ".example.com`)"
+		return []traefik.Router{
+			router("1-"+name+"-router-redirect@http", rule, func(r *traefik.Router) {
+				r.EntryPoints, r.Middlewares, r.Status = []string{"web"}, []string{"redirect-to-https@http"}, status
+			}),
+			router("1-"+name+"-router@http", rule, func(r *traefik.Router) {
+				r.Middlewares, r.Status = []string{"badger@http"}, status
+				r.TLS = &traefik.RouterTLS{CertResolver: "letsencrypt"}
+			}),
+		}
+	}
+	routers := append(twin("Grafana", "enabled"), twin("Paperless", "disabled")...)
+	routers = append(routers, router("9-Web-router-redirect@http", "Host(`webonly.example.com`)", func(r *traefik.Router) {
+		r.EntryPoints = []string{"web"}
+	}))
+	hosts, _ := Desired(cfg, "traefik", routers, store.State{})
+	for host, want := range map[string]struct {
+		status  string
+		routers []string
+	}{
+		"grafana.example.com":   {StatusPublished, []string{"1-Grafana-router@http"}},
+		"paperless.example.com": {StatusRouterDisabled, []string{"1-Paperless-router@http"}},
+		"webonly.example.com":   {StatusEntrypoint, []string{"9-Web-router-redirect@http"}},
+	} {
+		h := hostByName(t, hosts, host)
+		if h.Status != want.status || !slices.Equal(h.Routers, want.routers) {
+			t.Errorf("%s: status %q routers %v, want %q %v", host, h.Status, h.Routers, want.status, want.routers)
+		}
+	}
+	if !hostByName(t, hosts, "grafana.example.com").Protected {
+		t.Error("grafana is not marked as behind Pangolin's auth check")
+	}
 }

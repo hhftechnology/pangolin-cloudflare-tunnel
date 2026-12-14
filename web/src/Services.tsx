@@ -144,7 +144,7 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
           </Badge>
           {h.protected && (
             <Badge color="teal" startIcon={KeyRound}>
-              Pangolin SSO
+              Pangolin auth
             </Badge>
           )}
           {h.pangolinUI && (
