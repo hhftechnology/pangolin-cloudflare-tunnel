@@ -30,6 +30,11 @@ func TestParseRule(t *testing.T) {
 		{"!(!Host(`double.example.com`))", []string{"double.example.com"}, false},
 		{"Host(`a.example.com`) || Host(`A.example.com`)", []string{"a.example.com"}, false},
 		{"HostRegexp(`^.+\\.example\\.com$`)", nil, true},
+		// Pangolin 1.28 wildcard resources.
+		{"HostRegexp(`^[^.]+\\.apps\\.example\\.com$`)", []string{"*.apps.example.com"}, false},
+		{"HostRegexp(`^([^.]+\\.)?Example\\.com$`) && PathPrefix(`/x`)", []string{"*.example.com", "example.com"}, false},
+		{"HostRegexp(`^[^.]+\\.example\\.com$`) || HostRegexp(`^.+$`)", []string{"*.example.com"}, true},
+		{"!HostRegexp(`^[^.]+\\.example\\.com$`)", nil, false},
 		{"PathPrefix(`/`)", nil, false},
 		{"Host(`a.example.com`) && Header(`X-Test`, `1`)", []string{"a.example.com"}, false},
 		{"  host(`lower.example.com`)  ", []string{"lower.example.com"}, false},
@@ -263,8 +268,12 @@ func TestPangolinRouters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(routers) != 4 || routers[0].Name != "1-app1-router" || routers[1].Name != "1-app1-router-redirect" {
+	if len(routers) != 5 || routers[0].Name != "1-app1-router" || routers[1].Name != "1-app1-router-redirect" {
 		t.Fatalf("got %+v", routers)
+	}
+	// A wildcard resource, as Pangolin 1.28 writes it. TCP routers are left out.
+	if parsed, err := ParseRule(routers[4].Rule); err != nil || !reflect.DeepEqual(parsed.Hosts, []string{"*.apps.example.test", "apps.example.test"}) {
+		t.Fatalf("wildcard %q: %+v %v", routers[4].Rule, parsed, err)
 	}
 	r := routers[0]
 	if !r.Enabled() || r.Provider != "pangolin" || r.TLS == nil || !r.HasTLS() || r.Middlewares[0] != "badger" {

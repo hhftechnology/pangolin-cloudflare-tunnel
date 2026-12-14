@@ -404,6 +404,16 @@ func NormalizeHost(host string) string {
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$`)
 
+// ValidPublicName is ValidHostname that also accepts a wildcard such as
+// *.apps.example.com, which Pangolin 1.28 makes for wildcard resources and
+// Cloudflare can publish as a tunnel route and a DNS record.
+func ValidPublicName(host string) bool {
+	if rest, ok := strings.CutPrefix(host, "*."); ok {
+		return strings.Count(rest, ".") >= 1 && ValidHostname(rest)
+	}
+	return ValidHostname(host)
+}
+
 // ValidHostname reports whether host is a DNS name Cloudflare can publish.
 func ValidHostname(host string) bool {
 	if len(host) == 0 || len(host) > 253 {

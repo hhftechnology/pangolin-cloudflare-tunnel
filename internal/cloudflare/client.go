@@ -264,6 +264,9 @@ type OriginRequest struct {
 	OriginServerName string `json:"originServerName,omitempty"`
 	NoTLSVerify      *bool  `json:"noTLSVerify,omitempty"`
 	HTTP2Origin      *bool  `json:"http2Origin,omitempty"`
+	// MatchSNIToHost sends the visitor's hostname as SNI, for wildcard routes
+	// where no single hostname fits.
+	MatchSNIToHost bool `json:"matchSNItoHost,omitempty"`
 }
 
 type configResult struct {

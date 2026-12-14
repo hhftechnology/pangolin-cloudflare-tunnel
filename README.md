@@ -37,13 +37,13 @@ It suits Unraid, NAS and homelab setups that want Cloudflare's network and DDoS 
 
 | In Pangolin | On Cloudflare |
 | --- | --- |
-| `grafana.example.com` with SSO | Tunnel route to `https://traefik:443` and a CNAME to the tunnel. Pangolin still asks for sign-in. |
+| `grafana.example.com` with SSO | Tunnel route to Traefik and a CNAME to the tunnel. Pangolin still asks for sign-in. |
 | `media.example.com` that you'd rather keep off Cloudflare | Nothing, once `IGNORE_PATTERNS` matches it or you turn it off in the dashboard. |
 | A NAS that isn't behind Pangolin | Add it in the dashboard, for example `http://192.168.1.10:5000`. |
 
 ## Quick start
 
-You need a Cloudflare Tunnel run by `cloudflared`, an API token with the [permissions below](#cloudflare-api-token), and Docker Compose v2.
+You need a Cloudflare Tunnel run by `cloudflared`, an API token with the [permissions below](#cloudflare-api-token), and Docker Compose v2. The example matches the layout of Pangolin 1.28.3's installer, with Traefik v3.7.20 and Gerbil 1.6.1.
 
 1. Copy the example settings and fill in your IDs and token:
 
@@ -53,7 +53,7 @@ You need a Cloudflare Tunnel run by `cloudflared`, an API token with the [permis
    vi .env
    ```
 
-2. Add the `traefik-cloudflare-tunnel` service from [`example/docker-compose.yml`](example/docker-compose.yml) to your Pangolin stack, or start the whole example:
+2. Add the `cloudflared` and `traefik-cloudflare-tunnel` services from [`example/docker-compose.yml`](example/docker-compose.yml) to the `docker-compose.yml` that Pangolin's installer wrote, or start the whole example:
 
    ```sh
    docker compose up -d
@@ -103,7 +103,7 @@ A read-only view of the configuration, with the environment variable behind each
 ## How syncing works
 
 - The service reads routers every `POLL_INTERVAL` and syncs when they change. A full resync every `RESYNC_INTERVAL` also repairs changes made by hand in Cloudflare.
-- It reads routers from Traefik's API, or straight from Pangolin with `PANGOLIN_API_ENDPOINT`. Only routers on `TRAEFIK_ENTRYPOINTS` count. Routers that are disabled, or that have TLS settings while `SKIP_TLS_ROUTES=true`, are listed but not published. Routers that match only a pattern (`HostRegexp`) are skipped.
+- It reads routers from Traefik's API, or straight from Pangolin with `PANGOLIN_API_ENDPOINT`. Only routers on `TRAEFIK_ENTRYPOINTS` count. Routers that are disabled, or that have TLS settings while `SKIP_TLS_ROUTES=true`, are listed but not published. Wildcard resources from Pangolin 1.28 are published as a wildcard route and DNS record, such as `*.apps.example.com`. Other routers that match only a pattern (`HostRegexp`) are skipped.
 - **If Pangolin or Traefik can't be read, nothing in Cloudflare changes.** Earlier versions could treat a failed read as "no resources" and remove every route.
 - Tunnel routes are written first, then DNS. A failed step is retried on the next poll, and the dashboard shows which one failed.
 - Routes you add to the tunnel by hand in Cloudflare stay, together with their DNS records. The service only changes and removes routes it published itself, and routes that point at `TRAEFIK_SERVICE_ENDPOINT`, which covers the ones version 1.x made. Other tunnel settings, such as WARP routing, are kept too. The preview in **Activity** lists the routes it leaves alone.
@@ -120,9 +120,9 @@ Every setting is an environment variable. A setting marked *secret* can also be 
 | `CLOUDFLARE_API_TOKEN` | API token, *secret*. See [permissions](#cloudflare-api-token). |
 | `CLOUDFLARE_ACCOUNT_ID` | Your account ID, shown in the address bar at dash.cloudflare.com. |
 | `CLOUDFLARE_TUNNEL_ID` | The tunnel's ID. |
-| `TRAEFIK_SERVICE_ENDPOINT` | Where `cloudflared` sends traffic, usually `https://traefik:443`. |
+| `TRAEFIK_SERVICE_ENDPOINT` | Where `cloudflared` sends traffic: Traefik's HTTPS entrypoint. With Pangolin's installer, Traefik shares Gerbil's network, so this is `https://gerbil:443`. If Traefik runs as its own service, use `https://traefik:443`. |
 | `TRAEFIK_ENTRYPOINTS` | Comma-separated entrypoints to publish, such as `web,websecure`. `TRAEFIK_ENTRYPOINT` still works. |
-| `TRAEFIK_API_ENDPOINT` or `PANGOLIN_API_ENDPOINT` | Where to read routers: Traefik's API, such as `http://traefik:8080`, or Pangolin, such as `http://pangolin:3001/api/v1`. |
+| `TRAEFIK_API_ENDPOINT` or `PANGOLIN_API_ENDPOINT` | Where to read routers: Traefik's API, such as `http://gerbil:8080` with Pangolin's installer or `http://traefik:8080`, or Pangolin, such as `http://pangolin:3001/api/v1`. |
 
 ### Zones (choose one pair)
 
@@ -139,7 +139,7 @@ Every setting is an environment variable. A setting marked *secret* can also be 
 | `DASHBOARD_AUTH` | `password` | `none` turns sign-in off. Use it only behind your own sign-in, such as Pangolin SSO. |
 | `DASHBOARD_ADDR` | `:8080` | Address the dashboard and `/healthz` listen on. |
 | `DASHBOARD_SECURE_COOKIE` | `false` | Set to `true` when you serve the dashboard over HTTPS. |
-| `PANGOLIN_API_TOKEN` | empty | Bearer token for `PANGOLIN_API_ENDPOINT`, *secret*. |
+| `PANGOLIN_API_TOKEN` | empty | Bearer token for `PANGOLIN_API_ENDPOINT`: the `traefik.config_token` from Pangolin's `config/config.yml`, if it has one. *Secret*. |
 | `SKIP_TLS_ROUTES` | `true` | Skip routers that have TLS settings. Pangolin's `websecure` routers have them, so set `false` to publish those. |
 | `ORIGIN_NO_TLS_VERIFY` | `true` | Don't check Traefik's certificate. You can change it per hostname in the dashboard. |
 | `IGNORE_PATTERNS` | empty | Comma-separated regular expressions for hostnames to skip, such as `^jellyfin\.,^plex\.`. |

@@ -259,6 +259,18 @@ func TestValidHostname(t *testing.T) {
 			t.Errorf("%q: got %v", host, got)
 		}
 	}
+	for host, want := range map[string]bool{
+		"app.example.com":    true,
+		"*.example.com":      true,
+		"*.apps.example.com": true,
+		"*.com":              false,
+		"a.*.example.com":    false,
+		"**.example.com":     false,
+	} {
+		if got := ValidPublicName(host); got != want {
+			t.Errorf("public %q: got %v", host, got)
+		}
+	}
 }
 
 func TestPangolinSource(t *testing.T) {

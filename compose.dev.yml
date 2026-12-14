@@ -33,7 +33,7 @@ services:
       CLOUDFLARE_ZONE_IDS: zone-example-com,zone-example-org
       DOMAIN_NAMES: example.com,example.org
       TRAEFIK_API_ENDPOINT: http://fakes:18082
-      TRAEFIK_SERVICE_ENDPOINT: https://traefik:443
+      TRAEFIK_SERVICE_ENDPOINT: https://gerbil:443
       TRAEFIK_ENTRYPOINTS: websecure
       POLL_INTERVAL: 2s
       DASHBOARD_PASSWORD: local-dev-password

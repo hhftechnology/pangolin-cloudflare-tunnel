@@ -28,7 +28,7 @@ const env = {
   CLOUDFLARE_ZONE_IDS: "zone-example-com,zone-example-org",
   DOMAIN_NAMES: "example.com,example.org",
   TRAEFIK_API_ENDPOINT: process.env.E2E_TRAEFIK_FAKE,
-  TRAEFIK_SERVICE_ENDPOINT: "https://traefik:443",
+  TRAEFIK_SERVICE_ENDPOINT: "https://gerbil:443",
   TRAEFIK_ENTRYPOINTS: "websecure",
   POLL_INTERVAL: "1s",
   DATA_DIR: process.env.E2E_DATA_DIR ?? mkdtempSync(join(tmpdir(), "pct-e2e-")),

@@ -93,7 +93,7 @@ test("publishes Pangolin's routers, replaces existing records and removes stale 
   expect(rules.at(-1)).toEqual({ service: "http_status:404" });
   expect(rules.find((r) => r.hostname === "grafana.example.com")).toEqual({
     hostname: "grafana.example.com",
-    service: "https://traefik:443",
+    service: "https://gerbil:443",
     originRequest: {
       httpHostHeader: "grafana.example.com",
       originServerName: "grafana.example.com",

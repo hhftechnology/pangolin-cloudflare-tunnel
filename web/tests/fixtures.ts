@@ -2,7 +2,7 @@ import type { Host, State } from "../src/api";
 
 export const host = (h: Partial<Host> & { hostname: string }): Host => ({
   source: "pangolin",
-  service: "https://traefik:443",
+  service: "https://gerbil:443",
   status: "published",
   noTLSVerify: true,
   http2Origin: false,
@@ -134,7 +134,7 @@ export function state(overrides: Partial<State> = {}): State {
       routerSource: "pangolin",
       routerEndpoint: "http://pangolin:3001/api/v1",
       entrypoints: ["websecure"],
-      serviceEndpoint: "https://traefik:443",
+      serviceEndpoint: "https://gerbil:443",
       skipTLSRoutes: true,
       originNoTLSVerify: true,
       pollSeconds: 10,

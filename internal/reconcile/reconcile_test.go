@@ -815,3 +815,29 @@ func TestSyncKeepsRoutesAddedOutside(t *testing.T) {
 		t.Error("unchanged poll synced")
 	}
 }
+
+func TestDesiredWildcardResource(t *testing.T) {
+	cfg := testConfig()
+	routers := []traefik.Router{router("5-apps-router", "HostRegexp(`^([^.]+\\.)?apps\\.example\\.com$`)", func(r *traefik.Router) {
+		r.Middlewares = []string{"badger"}
+	})}
+	hosts, ingress := Desired(cfg, "pangolin", routers, store.State{})
+	h := hostByName(t, hosts, "*.apps.example.com")
+	if h.Status != StatusPublished || h.ZoneID != "zone1" || !h.Protected {
+		t.Fatalf("wildcard host %+v", h)
+	}
+	if hostByName(t, hosts, "apps.example.com").Status != StatusPublished {
+		t.Error("base host not published")
+	}
+	for _, r := range ingress {
+		if r.Hostname != "*.apps.example.com" {
+			continue
+		}
+		// cloudflared must keep the visitor's own hostname for Traefik.
+		if r.OriginRequest == nil || !r.OriginRequest.MatchSNIToHost || r.OriginRequest.HTTPHostHeader != "" || r.OriginRequest.OriginServerName != "" {
+			t.Fatalf("wildcard origin %+v", r.OriginRequest)
+		}
+		return
+	}
+	t.Fatalf("no wildcard route in %v", hostNames(ingress))
+}

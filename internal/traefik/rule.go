@@ -3,6 +3,7 @@ package traefik
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -271,7 +272,40 @@ func (p *ruleParser) matcher(negated bool) error {
 			}
 		}
 	case "hostregexp":
-		p.out.Pattern = true
+		for _, a := range args {
+			names := pangolinWildcard(a)
+			if names == nil {
+				p.out.Pattern = true
+			}
+			for _, h := range names {
+				if p.seen == nil {
+					p.seen = map[string]bool{}
+				}
+				if !p.seen[h] {
+					p.seen[h] = true
+					p.out.Hosts = append(p.out.Hosts, h)
+				}
+			}
+		}
 	}
 	return p.err
+}
+
+// wildcardRule matches the two HostRegexp patterns Pangolin 1.28 writes for
+// a wildcard resource: ^[^.]+\.apps\.example\.com$ and, when the resource also
+// answers on its base name, ^([^.]+\.)?apps\.example\.com$.
+var wildcardRule = regexp.MustCompile(`^\^(\[\^\.\]\+\\\.|\(\[\^\.\]\+\\\.\)\?)((?:[a-z0-9_-]+\\\.)+[a-z0-9_-]+)\$$`)
+
+// pangolinWildcard returns the names a Pangolin wildcard pattern stands for,
+// such as *.apps.example.com, or nil for any other pattern.
+func pangolinWildcard(pattern string) []string {
+	m := wildcardRule.FindStringSubmatch(strings.ToLower(strings.TrimSpace(pattern)))
+	if m == nil {
+		return nil
+	}
+	base := strings.ReplaceAll(m[2], `\.`, ".")
+	if strings.HasPrefix(m[1], "(") {
+		return []string{"*." + base, base}
+	}
+	return []string{"*." + base}
 }

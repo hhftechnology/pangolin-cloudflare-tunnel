@@ -180,7 +180,12 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		rule := cloudflare.IngressRule{Hostname: h.Hostname, Service: h.Service}
 		or := &cloudflare.OriginRequest{}
 		if h.Source != "manual" {
-			or.HTTPHostHeader, or.OriginServerName = h.Hostname, h.Hostname
+			if strings.HasPrefix(h.Hostname, "*.") {
+				// No one name fits a wildcard, so pass the visitor's own on.
+				or.MatchSNIToHost = true
+			} else {
+				or.HTTPHostHeader, or.OriginServerName = h.Hostname, h.Hostname
+			}
 			or.NoTLSVerify = boolPtr(h.NoTLSVerify)
 		} else if h.NoTLSVerify {
 			or.NoTLSVerify = boolPtr(true)
@@ -212,7 +217,11 @@ func hasSSO(middlewares []string) bool {
 // pangolinUI reports whether a router serves Pangolin's own dashboard.
 func pangolinUI(name string) bool {
 	base, _, _ := strings.Cut(name, "@")
-	return base == "api-router" || base == "next-router" || base == "ws-router"
+	switch base {
+	case "api-router", "next-router", "ws-router", "main-app-router-redirect":
+		return true
+	}
+	return false
 }
 
 func routerStatus(cfg *config.Config, r traefik.Router) (string, string) {
@@ -230,7 +239,7 @@ func routerStatus(cfg *config.Config, r traefik.Router) (string, string) {
 // classify checks hostname validity, ignore patterns and the zone.
 func classify(cfg *config.Config, h *Host, disabled bool) {
 	h.Status, h.Reason = StatusPublished, ""
-	if !config.ValidHostname(h.Hostname) {
+	if !config.ValidPublicName(h.Hostname) {
 		h.Status, h.Reason = StatusInvalid, "not a valid public hostname"
 		return
 	}

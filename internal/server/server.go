@@ -318,7 +318,7 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) putHost(w http.ResponseWriter, r *http.Request) {
 	host := config.NormalizeHost(r.PathValue("hostname"))
-	if !config.ValidHostname(host) {
+	if !config.ValidPublicName(host) {
 		writeError(w, http.StatusBadRequest, "not a valid hostname")
 		return
 	}
