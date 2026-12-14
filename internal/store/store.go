@@ -73,7 +73,11 @@ type State struct {
 	Paused    bool                    `json:"paused"`
 	Overrides map[string]HostOverride `json:"overrides"`
 	Rules     []Rule                  `json:"rules"`
-	History   []Run                   `json:"history"`
+	// Managed lists the hostnames the last successful sync put on the
+	// tunnel. A route for any other hostname that does not point at
+	// Traefik was added outside this service and is left alone.
+	Managed []string `json:"managed"`
+	History []Run    `json:"history"`
 }
 
 // Store is safe for concurrent use.
@@ -132,7 +136,7 @@ func (s *Store) probe(dir string) error {
 }
 
 func empty() State {
-	return State{Version: 1, Overrides: map[string]HostOverride{}, Rules: []Rule{}, History: []Run{}}
+	return State{Version: 1, Overrides: map[string]HostOverride{}, Rules: []Rule{}, Managed: []string{}, History: []Run{}}
 }
 
 func normalize(st State) State {
@@ -147,6 +151,9 @@ func normalize(st State) State {
 	}
 	if st.Rules == nil {
 		st.Rules = []Rule{}
+	}
+	if st.Managed == nil {
+		st.Managed = []string{}
 	}
 	if st.History == nil {
 		st.History = []Run{}

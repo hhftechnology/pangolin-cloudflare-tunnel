@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -224,14 +225,22 @@ func (e *Engine) Preview(ctx context.Context) (Plan, error) {
 }
 
 func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, error) {
-	hosts, ingress := Desired(e.cfg, e.cfg.RouterSource(), routers, e.store.Snapshot())
+	st := e.store.Snapshot()
+	hosts, ingress := Desired(e.cfg, e.cfg.RouterSource(), routers, st)
 	current, err := e.cf.Ingress(ctx)
 	if err != nil {
 		return Plan{}, fmt.Errorf("read tunnel ingress: %w", err)
 	}
-	p := Plan{Hosts: hosts, Ingress: ingress, DNS: []DNSChange{}, Warnings: []string{}}
-	p.IngressChanged, p.IngressAdded, p.IngressRemoved = DiffIngress(current, ingress)
-	dns, warnings := PlanDNS(ctx, e.cfg, e.cf, p.Hosts)
+	others := OtherRules(e.cfg, current, hosts, st.Managed, st.Rules)
+	p := Plan{Hosts: hosts, Ingress: WithOtherRules(ingress, others), DNS: []DNSChange{}, Warnings: []string{},
+		desired: canonical(ingress)}
+	for _, r := range others {
+		if !slices.Contains(p.IngressKept, r.Hostname) {
+			p.IngressKept = append(p.IngressKept, r.Hostname)
+		}
+	}
+	p.IngressChanged, p.IngressAdded, p.IngressRemoved = DiffIngress(current, p.Ingress)
+	dns, warnings := PlanDNS(ctx, e.cfg, e.cf, p.Hosts, p.IngressKept)
 	if dns != nil {
 		p.DNS = dns
 	}
@@ -259,6 +268,9 @@ func (p *Plan) fill() {
 	}
 	if p.Warnings == nil {
 		p.Warnings = []string{}
+	}
+	if p.IngressKept == nil {
+		p.IngressKept = []string{}
 	}
 }
 
@@ -301,13 +313,16 @@ func (e *Engine) Sync(ctx context.Context, trigger string, routers []traefik.Rou
 		}
 	}
 	run.Result = result(run.Operations)
+	if ingressApplied(run.Operations) {
+		e.remember(p.Ingress, p.IngressKept)
+	}
 
 	e.mu.Lock()
 	e.status.Hosts = p.Hosts
 	e.status.Warnings = p.Warnings
 	e.status.LastSync = run.FinishedAt
 	if run.Result != "failed" && run.Result != "partial" {
-		e.fingerprint = canonical(p.Ingress)
+		e.fingerprint = p.desired
 	} else {
 		e.fingerprint = "" // try again on the next poll
 	}
@@ -323,6 +338,34 @@ func (e *Engine) Sync(ctx context.Context, trigger string, routers []traefik.Rou
 	}
 	e.log.Info("sync finished", attrs...)
 	return run, nil
+}
+
+// ingressApplied reports whether the tunnel now has the planned routes.
+func ingressApplied(ops []store.Operation) bool {
+	for _, op := range ops {
+		if op.Kind == "ingress" && op.Result == "failed" {
+			return false
+		}
+	}
+	return true
+}
+
+// remember saves the hostnames this service put on the tunnel, so a later
+// sync can tell them from routes added outside it.
+func (e *Engine) remember(ingress []cloudflare.IngressRule, kept []string) {
+	managed := []string{}
+	for _, r := range ingress {
+		if r.Hostname != "" && !slices.Contains(kept, r.Hostname) && !slices.Contains(managed, r.Hostname) {
+			managed = append(managed, r.Hostname)
+		}
+	}
+	slices.Sort(managed)
+	if slices.Equal(e.store.Snapshot().Managed, managed) {
+		return
+	}
+	if err := e.store.Update(func(s *store.State) error { s.Managed = managed; return nil }); err != nil {
+		e.log.Error("could not save the managed hostnames", "error", err)
+	}
 }
 
 // settleDNS moves each host's planned DNS state to what the sync did, so

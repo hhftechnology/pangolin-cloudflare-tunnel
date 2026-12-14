@@ -79,8 +79,13 @@ type Plan struct {
 	IngressChanged bool                     `json:"ingressChanged"`
 	IngressAdded   []string                 `json:"ingressAdded"`
 	IngressRemoved []string                 `json:"ingressRemoved"`
-	DNS            []DNSChange              `json:"dns"`
-	Warnings       []string                 `json:"warnings"`
+	// IngressKept names routes added outside this service. They stay.
+	IngressKept []string    `json:"ingressKept"`
+	DNS         []DNSChange `json:"dns"`
+	Warnings    []string    `json:"warnings"`
+
+	// desired is the fingerprint of the routes this service manages.
+	desired string
 }
 
 // Changes counts the changes the plan would make.
@@ -266,9 +271,14 @@ type DNSReader interface {
 
 // PlanDNS compares published hosts with the records in every configured zone.
 // A zone that cannot be read gets no changes, and its hosts show DNS unknown.
-func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Host) ([]DNSChange, []string) {
+// Cleanup never removes the records of kept, the routes added outside this
+// service.
+func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Host, kept []string) ([]DNSChange, []string) {
 	target := cfg.TunnelTarget()
 	wanted := map[string]bool{}
+	for _, name := range kept {
+		wanted[name] = true
+	}
 	for _, h := range hosts {
 		if h.Status == StatusPublished {
 			wanted[h.Hostname] = true
@@ -380,6 +390,54 @@ func describe(records []cloudflare.DNSRecord) string {
 		parts[i] = r.Type + " " + r.Content
 	}
 	return strings.Join(parts, ", ")
+}
+
+// OtherRules returns the routes in current that this service did not add,
+// such as ones made by hand in Cloudflare, in their order. A sync keeps them.
+// A route is this service's when its hostname is published now, was put on
+// the tunnel by an earlier sync (managed), has a dashboard rule, or when it
+// points at Traefik, which covers routes made by version 1.x.
+func OtherRules(cfg *config.Config, current []cloudflare.IngressRule, hosts []Host, managed []string, rules []store.Rule) []cloudflare.IngressRule {
+	ours := map[string]bool{}
+	for _, h := range hosts {
+		if h.Status == StatusPublished {
+			ours[h.Hostname] = true
+		}
+	}
+	for _, name := range managed {
+		ours[config.NormalizeHost(name)] = true
+	}
+	for _, r := range rules {
+		ours[config.NormalizeHost(r.Hostname)] = true
+	}
+	traefikService := sameService(cfg.TraefikServiceEndpoint)
+	var out []cloudflare.IngressRule
+	for _, r := range current {
+		name := config.NormalizeHost(r.Hostname)
+		if name == "" || ours[name] || sameService(r.Service) == traefikService {
+			continue
+		}
+		r.Hostname = name
+		out = append(out, r)
+	}
+	return out
+}
+
+func sameService(s string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(s)), "/")
+}
+
+// WithOtherRules puts others after the managed routes, before the final
+// catch-all rule.
+func WithOtherRules(desired, others []cloudflare.IngressRule) []cloudflare.IngressRule {
+	if len(others) == 0 {
+		return desired
+	}
+	n := len(desired) - 1
+	out := make([]cloudflare.IngressRule, 0, len(desired)+len(others))
+	out = append(out, desired[:n]...)
+	out = append(out, others...)
+	return append(out, desired[n])
 }
 
 // DiffIngress reports whether current differs from desired, with the

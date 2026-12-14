@@ -397,7 +397,7 @@ func TestPlanDNS(t *testing.T) {
 	cf.add("zone2", cloudflare.DNSRecord{Type: "CNAME", Name: "stale.example.org", Content: target})
 
 	hosts := published("ok.example.com", "unproxied.example.com", "moved.example.com", "a.example.com", "dual.example.com", "new.example.com")
-	changes, warnings := PlanDNS(context.Background(), cfg, cf, hosts)
+	changes, warnings := PlanDNS(context.Background(), cfg, cf, hosts, nil)
 	if len(warnings) != 0 {
 		t.Fatal(warnings)
 	}
@@ -430,7 +430,7 @@ func TestPlanDNSWithoutOverwrite(t *testing.T) {
 		cloudflare.DNSRecord{Type: "CNAME", Name: "moved.example.com", Content: "other.cfargotunnel.com"},
 	)
 	hosts := published("a.example.com", "moved.example.com")
-	changes, _ := PlanDNS(context.Background(), cfg, cf, hosts)
+	changes, _ := PlanDNS(context.Background(), cfg, cf, hosts, nil)
 	if got := actions(changes); !slices.Equal(got, []string{"conflict:a.example.com", "update:moved.example.com"}) {
 		t.Fatalf("got %v", got)
 	}
@@ -446,7 +446,7 @@ func TestPlanDNSCleanupOffAndUnreadableZone(t *testing.T) {
 	cf.add("zone1", cloudflare.DNSRecord{Type: "CNAME", Name: "stale.example.com", Content: target})
 	cf.failRead["dns:zone2"] = errors.New("forbidden")
 	hosts := published("x.example.org")
-	changes, warnings := PlanDNS(context.Background(), cfg, cf, hosts)
+	changes, warnings := PlanDNS(context.Background(), cfg, cf, hosts, nil)
 	if len(changes) != 0 {
 		t.Errorf("changes %v", actions(changes))
 	}
@@ -601,7 +601,7 @@ func TestIngressFailureKeepsStaleRecords(t *testing.T) {
 	e, src, cf, st := newEngine(t, testConfig())
 	ctx := context.Background()
 	cf.add("zone1", cloudflare.DNSRecord{Type: "CNAME", Name: "old.example.com", Content: target, Proxied: ptr(true)})
-	cf.ingress = []cloudflare.IngressRule{{Hostname: "old.example.com", Service: "x"}, {Service: "http_status:404"}}
+	cf.ingress = []cloudflare.IngressRule{{Hostname: "old.example.com", Service: "https://traefik:443"}, {Service: "http_status:404"}}
 	cf.failWrite["set-ingress"] = errors.New("boom")
 	src.set([]traefik.Router{router("a", "Host(`a.example.com`)")}, nil)
 	_, _ = e.SyncNow(ctx, TriggerManual)
@@ -720,5 +720,98 @@ func TestSettleDNS(t *testing.T) {
 		if h.DNS != want[i] {
 			t.Errorf("%s: DNS %q, want %q", h.Hostname, h.DNS, want[i])
 		}
+	}
+}
+
+func TestOtherRules(t *testing.T) {
+	cfg := testConfig()
+	current := []cloudflare.IngressRule{
+		{Hostname: "a.example.com", Service: "https://traefik:443"},     // published now
+		{Hostname: "SSH.example.com", Service: "ssh://10.0.0.5:22"},     // added by hand
+		{Hostname: "old.example.com", Service: "https://Traefik:443/"},  // points at Traefik
+		{Hostname: "gone.example.com", Service: "http://10.0.0.9:8080"}, // published by an earlier sync
+		{Hostname: "rule.example.com", Service: "http://10.0.0.7"},      // a dashboard rule
+		{Hostname: "nas.example.com", Path: "/admin", Service: "http://10.0.0.8"},
+		{Service: "http_status:404"},
+	}
+	hosts := published("a.example.com")
+	rules := []store.Rule{{ID: "r1", Hostname: "rule.example.com", Service: "http://10.0.0.7", Disabled: true}}
+	got := OtherRules(cfg, current, hosts, []string{"gone.example.com"}, rules)
+	if names := hostNames(got); !slices.Equal(names, []string{"ssh.example.com", "nas.example.com"}) {
+		t.Fatalf("kept %v", names)
+	}
+	if got[0].Service != "ssh://10.0.0.5:22" || got[1].Path != "/admin" {
+		t.Errorf("rules changed: %+v", got)
+	}
+
+	desired := []cloudflare.IngressRule{{Hostname: "a.example.com", Service: "https://traefik:443"}, {Service: "http_status:404"}}
+	merged := WithOtherRules(desired, got)
+	if names := hostNames(merged); !slices.Equal(names, []string{"a.example.com", "ssh.example.com", "nas.example.com", ""}) {
+		t.Errorf("merged %v", names)
+	}
+	if hostNames(desired)[1] != "" {
+		t.Error("WithOtherRules changed its input")
+	}
+}
+
+func hostNames(rules []cloudflare.IngressRule) []string {
+	out := []string{}
+	for _, r := range rules {
+		out = append(out, r.Hostname)
+	}
+	return out
+}
+
+func TestSyncKeepsRoutesAddedOutside(t *testing.T) {
+	e, src, cf, st := newEngine(t, testConfig())
+	ctx := context.Background()
+	cf.ingress = []cloudflare.IngressRule{
+		{Hostname: "ssh.example.com", Service: "ssh://10.0.0.5:22"},
+		{Hostname: "old.example.com", Service: "https://traefik:443"},
+		{Hostname: "gone.example.com", Service: "http://10.0.0.9"},
+		{Service: "http_status:404"},
+	}
+	for _, n := range []string{"ssh.example.com", "old.example.com", "gone.example.com"} {
+		cf.add("zone1", cloudflare.DNSRecord{Type: "CNAME", Name: n, Content: target, Proxied: ptr(true)})
+	}
+	if err := st.Update(func(s *store.State) error { s.Managed = []string{"gone.example.com"}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	src.set([]traefik.Router{router("a", "Host(`a.example.com`)")}, nil)
+
+	p, err := e.Preview(ctx)
+	if err != nil || !slices.Equal(p.IngressKept, []string{"ssh.example.com"}) ||
+		!slices.Equal(p.IngressRemoved, []string{"gone.example.com", "old.example.com"}) {
+		t.Fatalf("plan %+v %v", p, err)
+	}
+	if _, err := e.SyncNow(ctx, TriggerManual); err != nil {
+		t.Fatal(err)
+	}
+	if got := cf.hostnames(); !slices.Equal(got, []string{"a.example.com", "ssh.example.com"}) {
+		t.Fatalf("ingress %v", got)
+	}
+	calls := cf.takeCalls()
+	if slices.Contains(calls, "delete:ssh.example.com") || !slices.Contains(calls, "delete:old.example.com") ||
+		!slices.Contains(calls, "delete:gone.example.com") {
+		t.Errorf("calls %v", calls)
+	}
+	if m := st.Snapshot().Managed; !slices.Equal(m, []string{"a.example.com"}) {
+		t.Errorf("managed %v", m)
+	}
+
+	// Traefik drops its last router: the hand-made route still stays.
+	src.set(nil, nil)
+	if !e.Poll(ctx, TriggerChange, false) {
+		t.Fatal("change not synced")
+	}
+	if got := cf.hostnames(); !slices.Equal(got, []string{"ssh.example.com"}) {
+		t.Fatalf("ingress %v", got)
+	}
+	if m := st.Snapshot().Managed; len(m) != 0 {
+		t.Errorf("managed %v", m)
+	}
+	// Nothing changes, so the next poll does not sync.
+	if e.Poll(ctx, TriggerChange, false) {
+		t.Error("unchanged poll synced")
 	}
 }

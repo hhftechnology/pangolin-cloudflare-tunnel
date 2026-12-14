@@ -157,6 +157,7 @@ export type Plan = {
   ingressChanged: boolean;
   ingressAdded: string[] | null;
   ingressRemoved: string[] | null;
+  ingressKept?: string[] | null;
   dns: DNSChange[] | null;
   warnings: string[] | null;
 };

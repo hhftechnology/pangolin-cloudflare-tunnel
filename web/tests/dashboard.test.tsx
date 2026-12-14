@@ -45,6 +45,7 @@ function setup({
         ingressChanged: true,
         ingressAdded: ["new.example.com"],
         ingressRemoved: [],
+        ingressKept: ["ssh.example.com"],
         dns: [
           {
             action: "create",
@@ -295,6 +296,10 @@ it("pauses, syncs and previews changes from the header", async () => {
   expect(within(dialog).getAllByText("new.example.com").length).toBeGreaterThan(
     0,
   );
+  expect(
+    within(dialog).getByText(/Routes added outside this service stay/),
+  ).toBeDefined();
+  expect(within(dialog).getByText("ssh.example.com")).toBeDefined();
 });
 
 it("disables sync while paused and hides sign-out without a password", async () => {

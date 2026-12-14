@@ -254,3 +254,29 @@ func TestDashboardDataHasNoNullLists(t *testing.T) {
 		t.Errorf("plan without routers has null at %v", n)
 	}
 }
+
+// A route made by hand in Cloudflare survives every sync, and so does its
+// DNS record, even with DNS cleanup on (issue #5).
+func TestHandMadeRoutesSurvive(t *testing.T) {
+	e, cf, tr := setup(t, true)
+	ctx := context.Background()
+	cf.SetIngress([]cloudflare.IngressRule{
+		{Hostname: "ssh.example.com", Service: "ssh://10.0.0.5:22"},
+		{Service: "http_status:404"},
+	})
+	cf.AddRecord("zone-com", cloudflare.DNSRecord{Type: "CNAME", Name: "ssh.example.com", Content: tunnel + ".cfargotunnel.com", Proxied: new(true)})
+
+	for _, routers := range [][]traefik.Router{fakes.DemoRouters(), nil} {
+		tr.SetRouters(routers)
+		if _, err := e.SyncNow(ctx, reconcile.TriggerManual); err != nil {
+			t.Fatal(err)
+		}
+		rules := cf.Ingress()
+		if n := len(rules); n < 2 || rules[n-2].Hostname != "ssh.example.com" || rules[n-2].Service != "ssh://10.0.0.5:22" {
+			t.Fatalf("hand-made route lost: %v", names(rules))
+		}
+		if !slices.ContainsFunc(cf.Records("zone-com"), func(r cloudflare.DNSRecord) bool { return r.Name == "ssh.example.com" }) {
+			t.Fatal("hand-made route's DNS record was deleted")
+		}
+	}
+}

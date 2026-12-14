@@ -106,8 +106,8 @@ A read-only view of the configuration, with the environment variable behind each
 - It reads routers from Traefik's API, or straight from Pangolin with `PANGOLIN_API_ENDPOINT`. Only routers on `TRAEFIK_ENTRYPOINTS` count. Routers that are disabled, or that have TLS settings while `SKIP_TLS_ROUTES=true`, are listed but not published. Routers that match only a pattern (`HostRegexp`) are skipped.
 - **If Pangolin or Traefik can't be read, nothing in Cloudflare changes.** Earlier versions could treat a failed read as "no resources" and remove every route.
 - Tunnel routes are written first, then DNS. A failed step is retried on the next poll, and the dashboard shows which one failed.
-- The tunnel's list of public hostnames is replaced by what this service manages, as before. Other tunnel settings, such as WARP routing, are kept. Add other hostnames in this dashboard rather than in Cloudflare's, or the next sync removes them.
-- DNS cleanup only deletes CNAMEs that point at this tunnel. A record that points elsewhere is replaced when `DNS_OVERWRITE=true` (the default, as before), or left alone and shown as a conflict when it is `false`.
+- Routes you add to the tunnel by hand in Cloudflare stay, together with their DNS records. The service only changes and removes routes it published itself, and routes that point at `TRAEFIK_SERVICE_ENDPOINT`, which covers the ones version 1.x made. Other tunnel settings, such as WARP routing, are kept too. The preview in **Activity** lists the routes it leaves alone.
+- DNS cleanup only deletes CNAMEs that point at this tunnel and that no route uses any more. A record that points elsewhere is replaced when `DNS_OVERWRITE=true` (the default, as before), or left alone and shown as a conflict when it is `false`.
 
 ## Configuration
 
@@ -173,6 +173,7 @@ Your environment variables keep working, with the same defaults. The service rea
 - The container runs as user 65532. A folder you mount at `/data` must be writable by that user. A new named volume is.
 - `latest` now follows releases and the `main` branch only. Earlier, every push to `dev` also replaced `latest`. Use the `dev` tag to follow development builds.
 - A failed read of Pangolin or Traefik no longer removes routes, and DNS cleanup only touches records that point at this tunnel.
+- Routes you added to the tunnel in Cloudflare are no longer removed, unless they point at `TRAEFIK_SERVICE_ENDPOINT`. Version 1.x replaced the whole list, whatever `ENABLE_DNS_CLEANUP` said.
 
 ## Troubleshooting
 
@@ -182,6 +183,7 @@ Your environment variables keep working, with the same defaults. The service rea
 | **DNS conflict** | Another record already uses the name and `DNS_OVERWRITE=false`. Remove that record, or set it to `true`. |
 | **Pangolin cannot be read** or **Traefik cannot be read** | The service can't reach the endpoint. Cloudflare is left as it was until it can. |
 | A Pangolin hostname shows **TLS router skipped** | Set `SKIP_TLS_ROUTES=false`. |
+| Traefik can't get a certificate for a new hostname: `acme: error: 403 :: urn:ietf:params:acme:error:unauthorized` | Once the hostname points at the tunnel, Let's Encrypt's HTTP challenge on port 80 no longer reaches Traefik. Switch Traefik to the DNS challenge. In Pangolin's `traefik_config.yml`, replace `httpChallenge: entryPoint: web` with `dnsChallenge: provider: cloudflare`, give Traefik a Cloudflare token with Zone DNS Edit as `CF_DNS_API_TOKEN`, and restart it. Certificates you already have can't renew through the tunnel either, so switch even if older hostnames still work. |
 | HTTP 403 errors from Cloudflare in the log | The token lacks a permission or a zone. |
 | The page says the dashboard was not built into this binary | You built the Go binary without running `pnpm build` in `web` first. |
 

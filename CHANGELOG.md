@@ -18,6 +18,8 @@
 - If Pangolin or Traefik can't be read, Cloudflare is left alone instead of being emptied.
 - DNS cleanup only deletes CNAMEs that point at this tunnel.
 - Other tunnel settings, such as WARP routing, are kept when the public hostnames are updated.
+- Routes added to the tunnel by hand in Cloudflare are kept, with their DNS records. Only routes this service published, or that point at Traefik, are changed or removed (#5).
+- The README explains how to switch Traefik to the DNS challenge, so new hostnames still get certificates behind the tunnel (#6).
 - Traefik's router list is read across all pages.
 - The image is built on an empty base, runs as user 65532 and is about 13 MB.
 - `latest` follows releases and `main` only. Development builds use the `dev` tag.

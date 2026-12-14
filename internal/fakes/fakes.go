@@ -81,6 +81,14 @@ func (c *Cloudflare) Ingress() []cloudflare.IngressRule {
 	return rules
 }
 
+// SetIngress replaces the ingress rules, as an edit in Cloudflare would.
+func (c *Cloudflare) SetIngress(rules []cloudflare.IngressRule) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, _ := json.Marshal(rules)
+	c.config["ingress"] = b
+}
+
 // Config returns the raw tunnel configuration.
 func (c *Cloudflare) Config() map[string]json.RawMessage {
 	c.mu.Lock()

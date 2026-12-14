@@ -143,6 +143,7 @@ export function PlanView({ plan }: { plan: Plan }) {
   const dns = plan.dns ?? [];
   const added = plan.ingressAdded ?? [];
   const removed = plan.ingressRemoved ?? [];
+  const kept = plan.ingressKept ?? [];
   const nothing = !plan.ingressChanged && dns.length === 0;
   return (
     <div className="stack">
@@ -175,6 +176,17 @@ export function PlanView({ plan }: { plan: Plan }) {
                 </p>
               ))}
             </div>
+          )}
+          {kept.length > 0 && (
+            <p className="subtle">
+              Routes added outside this service stay as they are:{" "}
+              {kept.map((h, i) => (
+                <span key={h}>
+                  {i > 0 && ", "}
+                  <code>{h}</code>
+                </span>
+              ))}
+            </p>
           )}
           {dns.length > 0 && (
             <div className="diff stack">
