@@ -81,6 +81,14 @@ jobs:
         run: |
           pnpm exec playwright install --with-deps chromium
           pnpm run e2e
+      - name: README screenshots
+        working-directory: web
+        run: pnpm run screenshots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots
+          path: docs/screenshots/*/*.png
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
