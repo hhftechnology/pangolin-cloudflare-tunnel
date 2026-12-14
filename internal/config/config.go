@@ -1,264 +1,422 @@
-// Package config provides configuration management for the application.
+// Package config reads the service configuration from environment variables.
+//
+// Every variable supported by earlier releases keeps its name and default so
+// existing Compose files keep working. New settings are optional.
 package config
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-
-	log "github.com/sirupsen/logrus"
 )
 
-// Config holds application configuration loaded from environment variables
+// DefaultCloudflareAPI is the public Cloudflare v4 API base URL.
+const DefaultCloudflareAPI = "https://api.cloudflare.com/client/v4"
+
+// Dashboard authentication modes.
+const (
+	AuthPassword = "password"
+	AuthNone     = "none"
+)
+
+// Config holds the effective application configuration.
 type Config struct {
-	CloudflareToken        string
-	CloudflareAccountID    string
-	CloudflareTunnelID     string
-	CloudflareZones        []ZoneConfig
+	CloudflareToken     string
+	CloudflareAccountID string
+	CloudflareTunnelID  string
+	CloudflareAPIBase   string
+	Zones               []Zone
+
 	TraefikAPIEndpoint     string
+	PangolinAPIEndpoint    string
+	PangolinAPIToken       string
 	TraefikEntrypoints     []string
 	TraefikServiceEndpoint string
-	SkipTLSRoutes          bool
-	PollInterval           time.Duration
-	IgnorePatterns         []*regexp.Regexp
-	EnableDNSCleanup       bool
+
+	SkipTLSRoutes     bool
+	OriginNoTLSVerify bool
+	PollInterval      time.Duration
+	ResyncInterval    time.Duration
+	IgnorePatterns    []*regexp.Regexp
+	EnableDNSCleanup  bool
+	DNSOverwrite      bool
+
+	DataDir   string
+	Dashboard Dashboard
+
+	LogLevel  slog.Level
+	LogFormat string
+
+	// Warnings lists settings that were invalid and replaced by a default.
+	Warnings []string
 }
 
-// ZoneConfig represents a Cloudflare zone configuration
-type ZoneConfig struct {
-	ZoneID     string
-	DomainName string
+// Zone is a Cloudflare zone and the domain it serves.
+type Zone struct {
+	ID     string `json:"id"`
+	Domain string `json:"domain"`
 }
 
-// Load loads configuration from environment variables
+// Dashboard configures the web interface.
+type Dashboard struct {
+	Addr         string
+	Auth         string
+	Password     string
+	SecureCookie bool
+}
+
+// Enabled reports whether the dashboard and its API are served.
+func (d Dashboard) Enabled() bool {
+	return d.Auth == AuthNone || d.Password != ""
+}
+
+// Source supplies raw settings. It lets tests load configuration without
+// touching the process environment or file system.
+type Source struct {
+	Lookup   func(string) (string, bool)
+	ReadFile func(string) ([]byte, error)
+}
+
+// Load reads the configuration from the process environment.
 func Load() (*Config, error) {
-	// Parse TraefikEntrypoints from comma-separated list
-	entrypointsStr := os.Getenv("TRAEFIK_ENTRYPOINTS")
-	var entrypoints []string
-	if entrypointsStr != "" {
-		for _, ep := range strings.Split(entrypointsStr, ",") {
-			entrypoints = append(entrypoints, strings.TrimSpace(ep))
-		}
-	} else {
-		// Backward compatibility for TRAEFIK_ENTRYPOINT
-		singleEntrypoint := os.Getenv("TRAEFIK_ENTRYPOINT")
-		if singleEntrypoint != "" {
-			entrypoints = append(entrypoints, singleEntrypoint)
+	return LoadFrom(Source{Lookup: os.LookupEnv, ReadFile: os.ReadFile})
+}
+
+var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// LoadFrom reads and validates the configuration from src.
+func LoadFrom(src Source) (*Config, error) {
+	l := loader{src: src}
+	cfg := &Config{
+		CloudflareToken:        l.secret("CLOUDFLARE_API_TOKEN"),
+		CloudflareAccountID:    l.str("CLOUDFLARE_ACCOUNT_ID"),
+		CloudflareTunnelID:     l.str("CLOUDFLARE_TUNNEL_ID"),
+		CloudflareAPIBase:      strings.TrimRight(l.strDefault("CLOUDFLARE_API_BASE_URL", DefaultCloudflareAPI), "/"),
+		TraefikAPIEndpoint:     strings.TrimRight(l.str("TRAEFIK_API_ENDPOINT"), "/"),
+		PangolinAPIEndpoint:    strings.TrimRight(l.str("PANGOLIN_API_ENDPOINT"), "/"),
+		PangolinAPIToken:       l.secret("PANGOLIN_API_TOKEN"),
+		TraefikServiceEndpoint: l.str("TRAEFIK_SERVICE_ENDPOINT"),
+		TraefikEntrypoints:     l.list("TRAEFIK_ENTRYPOINTS"),
+		SkipTLSRoutes:          l.boolean("SKIP_TLS_ROUTES", true),
+		OriginNoTLSVerify:      l.boolean("ORIGIN_NO_TLS_VERIFY", true),
+		PollInterval:           l.duration("POLL_INTERVAL", 10*time.Second, time.Second),
+		ResyncInterval:         l.duration("RESYNC_INTERVAL", 5*time.Minute, 0),
+		EnableDNSCleanup:       l.boolean("ENABLE_DNS_CLEANUP", true),
+		DNSOverwrite:           l.boolean("DNS_OVERWRITE", true),
+		DataDir:                l.strDefault("DATA_DIR", "/data"),
+		LogFormat:              strings.ToLower(l.strDefault("LOG_FORMAT", "text")),
+		Dashboard: Dashboard{
+			Addr:         l.strDefault("DASHBOARD_ADDR", ":8080"),
+			Auth:         strings.ToLower(l.strDefault("DASHBOARD_AUTH", AuthPassword)),
+			Password:     l.secret("DASHBOARD_PASSWORD"),
+			SecureCookie: l.boolean("DASHBOARD_SECURE_COOKIE", false),
+		},
+	}
+	if len(cfg.TraefikEntrypoints) == 0 {
+		// Earlier releases accepted a single entrypoint.
+		if ep := l.str("TRAEFIK_ENTRYPOINT"); ep != "" {
+			cfg.TraefikEntrypoints = []string{ep}
 		}
 	}
+	cfg.LogLevel = l.level("LOG_LEVEL")
+	if cfg.LogFormat != "text" && cfg.LogFormat != "json" {
+		l.warn("LOG_FORMAT must be text or json, using text")
+		cfg.LogFormat = "text"
+	}
+	if cfg.ResyncInterval > 0 && cfg.ResyncInterval < cfg.PollInterval {
+		cfg.ResyncInterval = cfg.PollInterval
+	}
 
-	// Parse zone configurations (supports both single and multiple zones)
-	zones, err := parseZoneConfigs()
+	zones, err := l.zones()
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse zone configurations: %w", err)
-	}
-
-	// Parse SkipTLSRoutes (default to true for backward compatibility)
-	skipTLSRoutes := true
-	skipTLSStr := os.Getenv("SKIP_TLS_ROUTES")
-	if skipTLSStr != "" {
-		var err error
-		skipTLSRoutes, err = strconv.ParseBool(skipTLSStr)
-		if err != nil {
-			log.Warnf("Invalid SKIP_TLS_ROUTES value: %s, defaulting to true", skipTLSStr)
-		}
-	}
-
-	// Parse poll interval
-	pollInterval := 10 * time.Second
-	pollIntervalStr := os.Getenv("POLL_INTERVAL")
-	if pollIntervalStr != "" {
-		var err error
-		pollInterval, err = time.ParseDuration(pollIntervalStr)
-		if err != nil {
-			log.Warnf("Invalid POLL_INTERVAL value: %s, defaulting to 10s", pollIntervalStr)
-			pollInterval = 10 * time.Second
-		}
-	}
-
-	// Parse ignore patterns for resource exclusion
-	ignorePatterns, err := parseIgnorePatterns()
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse ignore patterns: %w", err)
-	}
-
-	// Parse DNS cleanup option (default to true for new behavior)
-	enableDNSCleanup := true
-	cleanupStr := os.Getenv("ENABLE_DNS_CLEANUP")
-	if cleanupStr != "" {
-		var err error
-		enableDNSCleanup, err = strconv.ParseBool(cleanupStr)
-		if err != nil {
-			log.Warnf("Invalid ENABLE_DNS_CLEANUP value: %s, defaulting to true", cleanupStr)
-		}
-	}
-
-	config := &Config{
-		CloudflareToken:        os.Getenv("CLOUDFLARE_API_TOKEN"),
-		CloudflareAccountID:    os.Getenv("CLOUDFLARE_ACCOUNT_ID"),
-		CloudflareTunnelID:     os.Getenv("CLOUDFLARE_TUNNEL_ID"),
-		CloudflareZones:        zones,
-		TraefikAPIEndpoint:     os.Getenv("TRAEFIK_API_ENDPOINT"),
-		TraefikEntrypoints:     entrypoints,
-		TraefikServiceEndpoint: os.Getenv("TRAEFIK_SERVICE_ENDPOINT"),
-		SkipTLSRoutes:          skipTLSRoutes,
-		PollInterval:           pollInterval,
-		IgnorePatterns:         ignorePatterns,
-		EnableDNSCleanup:       enableDNSCleanup,
-	}
-
-	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-
-	return config, nil
+	cfg.Zones = zones
+	patterns, err := l.patterns()
+	if err != nil {
+		return nil, err
+	}
+	cfg.IgnorePatterns = patterns
+	cfg.Warnings = l.warnings
+	if l.err != nil {
+		return nil, l.err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
-// parseZoneConfigs parses zone configurations from environment variables
-// Supports both legacy single zone and new multi-zone configurations
-func parseZoneConfigs() ([]ZoneConfig, error) {
-	zones := []ZoneConfig{}
-
-	// Try new multi-zone configuration first
-	zoneIDsStr := os.Getenv("CLOUDFLARE_ZONE_IDS")
-	domainNamesStr := os.Getenv("DOMAIN_NAMES")
-
-	if zoneIDsStr != "" && domainNamesStr != "" {
-		// Multi-zone configuration
-		zoneIDs := strings.Split(zoneIDsStr, ",")
-		domainNames := strings.Split(domainNamesStr, ",")
-
-		if len(zoneIDs) != len(domainNames) {
-			return nil, fmt.Errorf("CLOUDFLARE_ZONE_IDS and DOMAIN_NAMES must have the same number of comma-separated values")
-		}
-
-		for i := range zoneIDs {
-			zones = append(zones, ZoneConfig{
-				ZoneID:     strings.TrimSpace(zoneIDs[i]),
-				DomainName: strings.TrimSpace(domainNames[i]),
-			})
-		}
-
-		log.Infof("Loaded %d zone configurations", len(zones))
-		return zones, nil
-	}
-
-	// Fallback to legacy single zone configuration
-	zoneID := os.Getenv("CLOUDFLARE_ZONE_ID")
-	domainName := os.Getenv("DOMAIN_NAME")
-
-	if zoneID != "" {
-		zones = append(zones, ZoneConfig{
-			ZoneID:     zoneID,
-			DomainName: domainName, // May be empty for backward compatibility
-		})
-		log.Info("Loaded single zone configuration (legacy mode)")
-		return zones, nil
-	}
-
-	return nil, fmt.Errorf("no zone configuration found: set either CLOUDFLARE_ZONE_ID or CLOUDFLARE_ZONE_IDS+DOMAIN_NAMES")
+type loader struct {
+	src      Source
+	warnings []string
+	err      error
 }
 
-// parseIgnorePatterns parses resource ignore patterns from environment variables
-func parseIgnorePatterns() ([]*regexp.Regexp, error) {
-	patternsStr := os.Getenv("IGNORE_PATTERNS")
-	if patternsStr == "" {
-		return nil, nil
+func (l *loader) warn(format string, args ...any) {
+	l.warnings = append(l.warnings, fmt.Sprintf(format, args...))
+}
+
+func (l *loader) str(key string) string {
+	v, _ := l.src.Lookup(key)
+	return strings.TrimSpace(v)
+}
+
+func (l *loader) strDefault(key, def string) string {
+	if v := l.str(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// secret reads KEY or the file named by KEY_FILE, which suits Docker secrets.
+func (l *loader) secret(key string) string {
+	if path := l.str(key + "_FILE"); path != "" {
+		b, err := l.src.ReadFile(path)
+		if err != nil {
+			if l.err == nil {
+				l.err = fmt.Errorf("%s_FILE could not be read", key)
+			}
+			return ""
+		}
+		return strings.TrimSpace(string(b))
+	}
+	return l.str(key)
+}
+
+func (l *loader) list(key string) []string {
+	var out []string
+	for _, part := range strings.Split(l.str(key), ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func (l *loader) boolean(key string, def bool) bool {
+	raw := l.str(key)
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		l.warn("%s=%q is not a boolean, using %t", key, raw, def)
+		return def
+	}
+	return v
+}
+
+func (l *loader) duration(key string, def, min time.Duration) time.Duration {
+	raw := l.str(key)
+	if raw == "" {
+		return def
+	}
+	v, err := time.ParseDuration(raw)
+	if err != nil || v < 0 {
+		l.warn("%s=%q is not a valid duration, using %s", key, raw, def)
+		return def
+	}
+	if v < min {
+		l.warn("%s=%q is below the minimum, using %s", key, raw, min)
+		return min
+	}
+	return v
+}
+
+func (l *loader) level(key string) slog.Level {
+	switch strings.ToLower(l.str(key)) {
+	case "", "info":
+		return slog.LevelInfo
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		l.warn("%s must be debug, info, warn or error, using info", key)
+		return slog.LevelInfo
+	}
+}
+
+// zones supports the multi-zone pair CLOUDFLARE_ZONE_IDS and DOMAIN_NAMES and
+// the single-zone pair CLOUDFLARE_ZONE_ID and DOMAIN_NAME.
+func (l *loader) zones() ([]Zone, error) {
+	ids, names := l.list("CLOUDFLARE_ZONE_IDS"), l.list("DOMAIN_NAMES")
+	if len(ids) > 0 && len(names) > 0 {
+		if len(ids) != len(names) {
+			return nil, errors.New("CLOUDFLARE_ZONE_IDS and DOMAIN_NAMES must have the same number of comma-separated values")
+		}
+		zones := make([]Zone, len(ids))
+		for i := range ids {
+			zones[i] = Zone{ID: ids[i], Domain: NormalizeHost(names[i])}
+		}
+		return zones, nil
+	}
+	if id := l.str("CLOUDFLARE_ZONE_ID"); id != "" {
+		return []Zone{{ID: id, Domain: NormalizeHost(l.str("DOMAIN_NAME"))}}, nil
+	}
+	return nil, nil
+}
+
+func (l *loader) patterns() ([]*regexp.Regexp, error) {
+	var out []*regexp.Regexp
+	for _, raw := range l.list("IGNORE_PATTERNS") {
+		re, err := regexp.Compile(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid IGNORE_PATTERNS entry %q: %w", raw, err)
+		}
+		out = append(out, re)
+	}
+	return out, nil
+}
+
+// Validate reports missing or malformed settings.
+func (c *Config) Validate() error {
+	var missing []string
+	need := func(ok bool, name string) {
+		if !ok {
+			missing = append(missing, name)
+		}
+	}
+	need(c.CloudflareToken != "", "CLOUDFLARE_API_TOKEN")
+	need(c.CloudflareAccountID != "", "CLOUDFLARE_ACCOUNT_ID")
+	need(c.CloudflareTunnelID != "", "CLOUDFLARE_TUNNEL_ID")
+	need(len(c.Zones) > 0, "CLOUDFLARE_ZONE_ID or CLOUDFLARE_ZONE_IDS+DOMAIN_NAMES")
+	need(c.TraefikAPIEndpoint != "" || c.PangolinAPIEndpoint != "", "TRAEFIK_API_ENDPOINT or PANGOLIN_API_ENDPOINT")
+	need(len(c.TraefikEntrypoints) > 0, "TRAEFIK_ENTRYPOINTS or TRAEFIK_ENTRYPOINT")
+	need(c.TraefikServiceEndpoint != "", "TRAEFIK_SERVICE_ENDPOINT")
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
 	}
 
-	patterns := []*regexp.Regexp{}
-	for _, patternStr := range strings.Split(patternsStr, ",") {
-		patternStr = strings.TrimSpace(patternStr)
-		if patternStr == "" {
+	if !idPattern.MatchString(c.CloudflareAccountID) {
+		return errors.New("CLOUDFLARE_ACCOUNT_ID has an invalid format")
+	}
+	if !idPattern.MatchString(c.CloudflareTunnelID) {
+		return errors.New("CLOUDFLARE_TUNNEL_ID has an invalid format")
+	}
+	for i, z := range c.Zones {
+		if !idPattern.MatchString(z.ID) {
+			return fmt.Errorf("zone %d has an invalid zone ID", i+1)
+		}
+		if z.Domain == "" && len(c.Zones) > 1 {
+			return fmt.Errorf("zone %d needs a domain name when several zones are configured", i+1)
+		}
+	}
+	for name, raw := range map[string]string{
+		"TRAEFIK_API_ENDPOINT":     c.TraefikAPIEndpoint,
+		"PANGOLIN_API_ENDPOINT":    c.PangolinAPIEndpoint,
+		"TRAEFIK_SERVICE_ENDPOINT": c.TraefikServiceEndpoint,
+		"CLOUDFLARE_API_BASE_URL":  c.CloudflareAPIBase,
+	} {
+		if raw == "" && (name == "TRAEFIK_API_ENDPOINT" || name == "PANGOLIN_API_ENDPOINT") {
 			continue
 		}
-
-		pattern, err := regexp.Compile(patternStr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid ignore pattern %q: %w", patternStr, err)
-		}
-		patterns = append(patterns, pattern)
-	}
-
-	log.Infof("Loaded %d ignore patterns", len(patterns))
-	return patterns, nil
-}
-
-// Validate validates the configuration
-func (c *Config) Validate() error {
-	missing := []string{}
-
-	if c.CloudflareToken == "" {
-		missing = append(missing, "CLOUDFLARE_API_TOKEN")
-	}
-	if c.CloudflareAccountID == "" {
-		missing = append(missing, "CLOUDFLARE_ACCOUNT_ID")
-	}
-	if c.CloudflareTunnelID == "" {
-		missing = append(missing, "CLOUDFLARE_TUNNEL_ID")
-	}
-	if len(c.CloudflareZones) == 0 {
-		missing = append(missing, "CLOUDFLARE_ZONE_ID or CLOUDFLARE_ZONE_IDS+DOMAIN_NAMES")
-	}
-	if c.TraefikAPIEndpoint == "" {
-		missing = append(missing, "TRAEFIK_API_ENDPOINT")
-	}
-	if len(c.TraefikEntrypoints) == 0 {
-		missing = append(missing, "TRAEFIK_ENTRYPOINTS or TRAEFIK_ENTRYPOINT")
-	}
-	if c.TraefikServiceEndpoint == "" {
-		missing = append(missing, "TRAEFIK_SERVICE_ENDPOINT")
-	}
-
-	if len(missing) > 0 {
-		return fmt.Errorf("missing required environment variables: %v", missing)
-	}
-
-	// Validate zone configurations
-	for i, zone := range c.CloudflareZones {
-		if zone.ZoneID == "" {
-			return fmt.Errorf("zone %d has empty zone ID", i)
+		if err := checkURL(raw); err != nil {
+			return fmt.Errorf("%s %w", name, err)
 		}
 	}
-
+	if c.Dashboard.Auth != AuthPassword && c.Dashboard.Auth != AuthNone {
+		return errors.New("DASHBOARD_AUTH must be password or none")
+	}
+	if c.Dashboard.Auth == AuthPassword && c.Dashboard.Password != "" && len(c.Dashboard.Password) < 12 {
+		return errors.New("DASHBOARD_PASSWORD must be at least 12 characters")
+	}
+	if _, _, err := net.SplitHostPort(c.Dashboard.Addr); err != nil {
+		return errors.New("DASHBOARD_ADDR must look like :8080 or 127.0.0.1:8080")
+	}
 	return nil
 }
 
-// GetZoneForDomain returns the zone configuration for a given domain
-func (c *Config) GetZoneForDomain(domain string) (*ZoneConfig, error) {
-	// If we have domain names configured, match by domain
-	for i := range c.CloudflareZones {
-		zone := &c.CloudflareZones[i]
-		if zone.DomainName != "" {
-			// Check if domain ends with the zone's domain name
-			if domain == zone.DomainName || strings.HasSuffix(domain, "."+zone.DomainName) {
-				return zone, nil
+func checkURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("must be an http or https URL")
+	}
+	if u.User != nil {
+		return errors.New("must not contain credentials")
+	}
+	return nil
+}
+
+// RouterSource names where routers are read from: "pangolin" when
+// PANGOLIN_API_ENDPOINT is set, otherwise "traefik".
+func (c *Config) RouterSource() string {
+	if c.PangolinAPIEndpoint != "" {
+		return "pangolin"
+	}
+	return "traefik"
+}
+
+// TunnelTarget is the CNAME content Cloudflare expects for this tunnel.
+func (c *Config) TunnelTarget() string {
+	return c.CloudflareTunnelID + ".cfargotunnel.com"
+}
+
+// ZoneFor returns the zone with the longest domain suffix matching host.
+// With a single zone and no domain name it returns that zone, which keeps the
+// behaviour of single-zone installations that never set DOMAIN_NAME.
+func (c *Config) ZoneFor(host string) (Zone, bool) {
+	host = NormalizeHost(host)
+	best, found := Zone{}, false
+	for _, z := range c.Zones {
+		if z.Domain == "" {
+			continue
+		}
+		if host == z.Domain || strings.HasSuffix(host, "."+z.Domain) {
+			if !found || len(z.Domain) > len(best.Domain) {
+				best, found = z, true
 			}
 		}
 	}
-
-	// Fallback to first zone if no domain names configured (legacy behavior)
-	if len(c.CloudflareZones) == 1 && c.CloudflareZones[0].DomainName == "" {
-		return &c.CloudflareZones[0], nil
+	if found {
+		return best, true
 	}
-
-	// If we have multiple zones but no match, return error
-	return nil, fmt.Errorf("no zone configuration found for domain %q", domain)
+	if len(c.Zones) == 1 && c.Zones[0].Domain == "" {
+		return c.Zones[0], true
+	}
+	return Zone{}, false
 }
 
-// ShouldIgnoreDomain checks if a domain should be ignored based on configured patterns
-func (c *Config) ShouldIgnoreDomain(domain string) bool {
-	for _, pattern := range c.IgnorePatterns {
-		if pattern.MatchString(domain) {
-			log.WithFields(log.Fields{
-				"domain":  domain,
-				"pattern": pattern.String(),
-			}).Debug("Domain matches ignore pattern")
-			return true
+// IgnoredBy returns the first ignore pattern that matches host, if any.
+func (c *Config) IgnoredBy(host string) string {
+	for _, re := range c.IgnorePatterns {
+		if re.MatchString(host) {
+			return re.String()
 		}
 	}
-	return false
+	return ""
+}
+
+// NormalizeHost lowercases a hostname and removes a trailing dot.
+func NormalizeHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
+var hostLabel = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$`)
+
+// ValidHostname reports whether host is a DNS name Cloudflare can publish.
+func ValidHostname(host string) bool {
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
 }

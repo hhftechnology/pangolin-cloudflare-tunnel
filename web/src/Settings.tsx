@@ -1,0 +1,134 @@
+import type { ReactNode } from "react";
+import type { Ui } from "./App";
+import { Banner } from "./ui";
+
+function Row({
+  label,
+  env,
+  children,
+}: {
+  label: string;
+  env: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="row setting">
+      <dt>
+        <strong>{label}</strong>
+        <code className="subtle small">{env}</code>
+      </dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
+const yesNo = (v: boolean) => (v ? "On" : "Off");
+
+export function Settings({ ui }: { ui: Ui }) {
+  const s = ui.state.settings;
+  return (
+    <>
+      <div className="heading">
+        <h2>Configuration</h2>
+        <p className="subtle">
+          Read from environment variables at startup. Change them in your
+          compose file and restart the container. The API token and dashboard
+          password are never shown.
+        </p>
+      </div>
+      {s.warnings.map((w) => (
+        <Banner key={w} type="warning" title={w} />
+      ))}
+      <section className="panel" aria-labelledby="cf">
+        <h2 id="cf" className="panel-head">
+          Cloudflare
+        </h2>
+        <dl>
+          <Row label="Account" env="CLOUDFLARE_ACCOUNT_ID">
+            <code>{s.accountId}</code>
+          </Row>
+          <Row label="Tunnel" env="CLOUDFLARE_TUNNEL_ID">
+            <code>{s.tunnelId}</code>
+          </Row>
+          <Row label="DNS target" env="">
+            <code>{s.tunnelTarget}</code>
+          </Row>
+          <Row label="Zones" env="CLOUDFLARE_ZONE_IDS, DOMAIN_NAMES">
+            {s.zones.map((z) => (
+              <div key={z.id}>
+                <code>{z.domain || "all hostnames"}</code>{" "}
+                <span className="subtle small">{z.id}</span>
+              </div>
+            ))}
+          </Row>
+          <Row label="Replace existing DNS records" env="DNS_OVERWRITE">
+            {yesNo(s.dnsOverwrite)}
+          </Row>
+          <Row label="Remove stale DNS records" env="ENABLE_DNS_CLEANUP">
+            {yesNo(s.dnsCleanup)}
+          </Row>
+        </dl>
+      </section>
+      <section className="panel" aria-labelledby="src">
+        <h2 id="src" className="panel-head">
+          {s.routerSource === "pangolin" ? "Pangolin" : "Traefik"}
+        </h2>
+        <dl>
+          <Row
+            label="Router source"
+            env={
+              s.routerSource === "pangolin"
+                ? "PANGOLIN_API_ENDPOINT"
+                : "TRAEFIK_API_ENDPOINT"
+            }
+          >
+            <code>{s.routerEndpoint}</code>
+          </Row>
+          <Row label="Origin for every hostname" env="TRAEFIK_SERVICE_ENDPOINT">
+            <code>{s.serviceEndpoint}</code>
+          </Row>
+          <Row label="Entrypoints" env="TRAEFIK_ENTRYPOINTS">
+            {s.entrypoints.length ? s.entrypoints.join(", ") : "All"}
+          </Row>
+          <Row label="Skip routers with TLS" env="SKIP_TLS_ROUTES">
+            {yesNo(s.skipTLSRoutes)}
+          </Row>
+          <Row label="Skip origin certificate check" env="ORIGIN_NO_TLS_VERIFY">
+            {yesNo(s.originNoTLSVerify)}
+          </Row>
+          <Row label="Ignored hostnames" env="IGNORE_PATTERNS">
+            {s.ignorePatterns.length
+              ? s.ignorePatterns.map((p) => <code key={p}>{p} </code>)
+              : "None"}
+          </Row>
+        </dl>
+      </section>
+      <section className="panel" aria-labelledby="svc">
+        <h2 id="svc" className="panel-head">
+          Service
+        </h2>
+        <dl>
+          <Row label="Check for changes every" env="POLL_INTERVAL">
+            {s.pollSeconds} seconds
+          </Row>
+          <Row label="Full resync every" env="RESYNC_INTERVAL">
+            {s.resyncSeconds
+              ? Math.round(s.resyncSeconds / 60) + " minutes"
+              : "Off"}
+          </Row>
+          <Row label="Settings saved to disk" env="DATA_DIR">
+            {s.persistent ? "Yes" : "No, the data directory is not writable"}
+          </Row>
+          <Row label="Dashboard sign-in" env="DASHBOARD_AUTH">
+            {s.authMode === "none"
+              ? "Off, protect it with your own sign-in"
+              : "Password"}
+          </Row>
+          <Row label="Version" env="">
+            <code>{s.version}</code>
+          </Row>
+        </dl>
+      </section>
+    </>
+  );
+}

@@ -54,6 +54,10 @@ services:
     image: "hhftechnology/pangolin-cloudflare-tunnel:latest"
     container_name: pangolin-cloudflare-tunnel
     restart: unless-stopped
+    # The image runs as an unprivileged user on a scratch base.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     environment:
       # Required Configuration
       - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN}
@@ -62,30 +66,39 @@ services:
       - TRAEFIK_SERVICE_ENDPOINT=https://traefik:443
       - TRAEFIK_API_ENDPOINT=http://traefik:8080
       - TRAEFIK_ENTRYPOINTS=web,websecure
+      # Or read routers from Pangolin instead of Traefik's API:
+      # - PANGOLIN_API_ENDPOINT=http://pangolin:3001/api/v1
 
-      # Zone Configuration - Use either single or multi-zone
-      # Single Zone (Legacy)
+      # Zone Configuration - use either one zone or several
       - CLOUDFLARE_ZONE_ID=${CLOUDFLARE_ZONE_ID:-}
       - DOMAIN_NAME=${DOMAIN_NAME:-}
-      # Multi-Zone (NEW) - Uncomment if using multiple zones
       # - CLOUDFLARE_ZONE_IDS=${CLOUDFLARE_ZONE_IDS:-}
       # - DOMAIN_NAMES=${DOMAIN_NAMES:-}
 
-      # Optional Configuration (NEW Features)
-      # Resource Exclusion - Ignore Jellyfin and media services
-      - IGNORE_PATTERNS=${IGNORE_PATTERNS:-}
-      # DNS Cleanup - Auto-remove deleted resources
-      - ENABLE_DNS_CLEANUP=${ENABLE_DNS_CLEANUP:-true}
+      # Dashboard: set a password of 12+ characters to turn it on
+      - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD:-}
 
-      # Optional Configuration (Existing)
+      # Optional Configuration
+      - IGNORE_PATTERNS=${IGNORE_PATTERNS:-}
+      - ENABLE_DNS_CLEANUP=${ENABLE_DNS_CLEANUP:-true}
+      - DNS_OVERWRITE=${DNS_OVERWRITE:-true}
       - POLL_INTERVAL=${POLL_INTERVAL:-10s}
       - SKIP_TLS_ROUTES=${SKIP_TLS_ROUTES:-false}
       - LOG_LEVEL=${LOG_LEVEL:-info}
+    ports:
+      # Dashboard, on this machine only. Put it behind your own proxy to reach it remotely.
+      - 127.0.0.1:8090:8080
+    volumes:
+      # Hostname settings you make in the dashboard, and sync history
+      - tunnel-data:/data
     networks:
       - pangolin_network
     depends_on:
       - traefik
       - cloudflared
+
+volumes:
+  tunnel-data:
 
 networks:
   pangolin_network:

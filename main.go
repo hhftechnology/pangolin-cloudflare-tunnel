@@ -1,85 +1,152 @@
-// Package main provides a service that automatically syncs Traefik router
-// configurations to Cloudflare tunnels, including DNS record management.
-// It polls the Traefik API periodically and updates Cloudflare tunnel
-// configurations whenever changes are detected in the router configuration.
+// Command pangolin-cloudflare-tunnel publishes Traefik and Pangolin
+// hostnames through a Cloudflare Tunnel and serves a small dashboard.
 package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
-	"hhftechnology/pangolin-cloudflare-tunnel/internal/cloudflare"
-	"hhftechnology/pangolin-cloudflare-tunnel/internal/config"
-	"hhftechnology/pangolin-cloudflare-tunnel/internal/sync"
-	"hhftechnology/pangolin-cloudflare-tunnel/internal/traefik"
-
-	log "github.com/sirupsen/logrus"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/cloudflare"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/config"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/reconcile"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/server"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/store"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/traefik"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/webui"
 )
 
-func init() {
-	// Configure logging
-	log.SetFormatter(&log.TextFormatter{
-		DisableColors: true,
-		FullTimestamp: true,
-	})
+// Version is set at build time with -ldflags "-X main.Version=...".
+var Version = "dev"
 
-	// Set log level based on environment variable
-	logLevel := os.Getenv("LOG_LEVEL")
-	if logLevel == "debug" {
-		log.SetLevel(log.DebugLevel)
-	} else {
-		log.SetLevel(log.InfoLevel)
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "health":
+			os.Exit(health(os.Getenv("DASHBOARD_ADDR")))
+		case "version", "--version", "-v":
+			fmt.Println(Version)
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "unknown command %q; use health or version\n", os.Args[1])
+			os.Exit(2)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
 	}
 }
 
-func main() {
-	// Load configuration
+// health checks the running service from inside the container.
+func health(addr string) int {
+	if addr == "" {
+		addr = ":8080"
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 1
+	}
+	c := &http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get("http://" + net.JoinHostPort("127.0.0.1", port) + "/healthz")
+	if err != nil {
+		return 1
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}
+
+func newLogger(w io.Writer, cfg *config.Config) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
+	if cfg.LogFormat == "json" {
+		return slog.New(slog.NewJSONHandler(w, opts))
+	}
+	return slog.New(slog.NewTextHandler(w, opts))
+}
+
+func run(ctx context.Context, logOut io.Writer) error {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("Failed to load configuration: %v", err)
+		return err
+	}
+	log := newLogger(logOut, cfg)
+	for _, w := range cfg.Warnings {
+		log.Warn("configuration", "warning", w)
 	}
 
-	// Log configuration summary
-	log.WithFields(log.Fields{
-		"zones":            len(cfg.CloudflareZones),
-		"entrypoints":      cfg.TraefikEntrypoints,
-		"skip_tls":         cfg.SkipTLSRoutes,
-		"poll_interval":    cfg.PollInterval,
-		"ignore_patterns":  len(cfg.IgnorePatterns),
-		"enable_cleanup":   cfg.EnableDNSCleanup,
-	}).Info("Configuration loaded")
-
-	// Set up Cloudflare client
-	cloudflareClient, err := cloudflare.NewClient(cfg.CloudflareToken)
+	st, notes, err := store.Open(cfg.DataDir)
 	if err != nil {
-		log.Fatalf("Failed to setup Cloudflare client: %v", err)
+		return err
+	}
+	for _, n := range notes {
+		log.Warn("state", "note", n)
 	}
 
-	// Set up Traefik client
-	traefikClient := traefik.NewClient(cfg.TraefikAPIEndpoint)
+	var src reconcile.RouterSource
+	if cfg.RouterSource() == "pangolin" {
+		src = traefik.NewPangolinClient(cfg.PangolinAPIEndpoint, cfg.PangolinAPIToken)
+	} else {
+		src = traefik.NewClient(cfg.TraefikAPIEndpoint)
+	}
+	cf := cloudflare.New(cfg.CloudflareAPIBase, cfg.CloudflareToken, cfg.CloudflareAccountID, cfg.CloudflareTunnelID)
+	engine := reconcile.New(cfg, src, cf, st, log)
 
-	// Set up signal handling for graceful shutdown
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	handler := server.New(server.Options{Config: cfg, Engine: engine, Store: st, Log: log, UI: webui.FS(), Version: Version})
+	srv := &http.Server{
+		Addr:              cfg.Dashboard.Addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      3 * time.Minute, // a manual sync can take a while
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+	ln, err := net.Listen("tcp", cfg.Dashboard.Addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", cfg.Dashboard.Addr, err)
+	}
 
-	signalCh := make(chan os.Signal, 1)
-	signal.Notify(signalCh, syscall.SIGINT, syscall.SIGTERM)
+	log.Info("starting", "version", Version, "source", cfg.RouterSource(), "tunnel", cfg.CloudflareTunnelID,
+		"zones", len(cfg.Zones), "dashboard", cfg.Dashboard.Enabled(), "addr", ln.Addr().String(),
+		"persistent_state", st.Persistent())
+	if !cfg.Dashboard.Enabled() {
+		log.Warn("dashboard is off: set DASHBOARD_PASSWORD (12+ characters), or DASHBOARD_AUTH=none behind your own sign-in")
+	}
 
+	ctx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	errc := make(chan error, 1)
 	go func() {
-		sig := <-signalCh
-		log.Infof("Received signal %v, shutting down...", sig)
-		cancel()
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
 	}()
+	done := make(chan struct{})
+	go func() { engine.Run(ctx); close(done) }()
 
-	// Create and start sync service
-	syncService := sync.NewService(cfg, traefikClient, cloudflareClient)
-
-	log.Info("Starting synchronization service")
-	if err := syncService.Run(ctx); err != nil {
-		log.Fatalf("Error in sync service: %v", err)
+	select {
+	case <-ctx.Done():
+	case err = <-errc:
 	}
-
-	log.Info("Service stopped gracefully")
+	cancelRun()
+	log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+	<-done
+	return err
 }

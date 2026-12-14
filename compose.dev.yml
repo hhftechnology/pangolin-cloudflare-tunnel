@@ -1,0 +1,46 @@
+# Local test stack: the service built from this checkout, against fake
+# Cloudflare and Traefik APIs seeded with demo Pangolin routers. Nothing
+# reaches Cloudflare. On Kiri: docker compose -f compose.dev.yml up --build
+name: pangolin-cloudflare-tunnel-dev
+
+services:
+  fakes:
+    build:
+      context: .
+      target: fakes
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      # The control API lets you add routers or break Traefik while you watch.
+      - 127.0.0.1:18081:18081
+      - 127.0.0.1:18082:18082
+
+  tunnel:
+    build:
+      context: .
+      args:
+        VERSION: dev-local
+    depends_on: [fakes]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      CLOUDFLARE_API_TOKEN: fake-token
+      CLOUDFLARE_ACCOUNT_ID: acct0000000000000000000000000001
+      CLOUDFLARE_TUNNEL_ID: 6ff42ae2-765d-4adf-8112-31c55c1551ef
+      CLOUDFLARE_API_BASE_URL: http://fakes:18081
+      CLOUDFLARE_ZONE_IDS: zone-example-com,zone-example-org
+      DOMAIN_NAMES: example.com,example.org
+      TRAEFIK_API_ENDPOINT: http://fakes:18082
+      TRAEFIK_SERVICE_ENDPOINT: https://traefik:443
+      TRAEFIK_ENTRYPOINTS: websecure
+      POLL_INTERVAL: 2s
+      DASHBOARD_PASSWORD: local-dev-password
+    ports:
+      - 127.0.0.1:8080:8080
+    volumes:
+      - dev-data:/data
+
+volumes:
+  dev-data:

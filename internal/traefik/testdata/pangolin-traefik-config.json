@@ -1,0 +1,91 @@
+{
+ "http": {
+  "middlewares": {
+   "redirect-to-https": {
+    "redirectScheme": {
+     "scheme": "https"
+    }
+   },
+   "badger": {
+    "plugin": {
+     "badger": {
+      "apiBaseUrl": "http://pangolin:3001/api/v1"
+     }
+    }
+   }
+  },
+  "routers": {
+   "1-app1-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "service": "1-app1-service",
+    "rule": "Host(`app1.example.test`)",
+    "priority": 100,
+    "tls": {
+     "certResolver": "letsencrypt",
+     "options": "resource-1-mtls"
+    }
+   },
+   "1-app1-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "service": "1-app1-service",
+    "rule": "Host(`app1.example.test`)",
+    "priority": 100
+   },
+   "2-app2-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "service": "2-app2-service",
+    "rule": "Host(`app2.example.test`)",
+    "priority": 100,
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "2-app2-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "service": "2-app2-service",
+    "rule": "Host(`app2.example.test`)",
+    "priority": 100
+   }
+  },
+  "services": {
+   "1-app1-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://app1:80"
+      }
+     ]
+    }
+   },
+   "2-app2-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://app2:80"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

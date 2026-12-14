@@ -1,321 +1,253 @@
 <div align="center">
-    <h1>Pangolin-Cloudflare-Tunnel</h1>
-    <p>A bridge between Traefik and Cloudflare Zero-Trust tunnels that enables Pangolin users to leverage Cloudflare's global network.</p>
+  <img src="web/public/favicon.svg" width="120" alt="HHF Technology">
+  <h1>Pangolin Cloudflare Tunnel</h1>
+  <p><strong>Publish your Pangolin resources through a Cloudflare Tunnel.<br>No open ports, no VPS, and a dashboard that shows what is live.</strong></p>
+  <p>
+    <a href="#quick-start">Quick start</a> ·
+    <a href="#the-dashboard">The dashboard</a> ·
+    <a href="#configuration">Configuration</a> ·
+    <a href="#upgrading-from-1x">Upgrading</a> ·
+    <a href="#develop-and-test">Develop and test</a> ·
+    <a href="https://forum.hhf.technology">Community forum</a>
+  </p>
 
-[![Docker](https://img.shields.io/docker/pulls/hhftechnology/pangolin-cloudflare-tunnel?style=flat-square)](https://hub.docker.com/r/hhftechnology/pangolin-cloudflare-tunnel)
-![Stars](https://img.shields.io/github/stars/hhftechnology/pangolin-cloudflare-tunnel?style=flat-square)
+[![CI](https://github.com/hhftechnology/pangolin-cloudflare-tunnel/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/hhftechnology/pangolin-cloudflare-tunnel/actions/workflows/ci.yml)
+[![Docker pulls](https://img.shields.io/docker/pulls/hhftechnology/pangolin-cloudflare-tunnel?style=flat-square)](https://hub.docker.com/r/hhftechnology/pangolin-cloudflare-tunnel)
 [![Discord](https://img.shields.io/discord/994247717368909884?logo=discord&style=flat-square)](https://discord.gg/HDCt9MjyMJ)
+
 </div>
 
-## Overview
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/01-dashboard.png">
+  <img src="docs/screenshots/light/01-dashboard.png" alt="Dashboard showing a healthy tunnel with two edge connections, the published hostnames and the latest syncs">
+</picture>
 
-This tool synchronizes Traefik routes with Cloudflare Zero-Trust tunnels, providing an alternative or complementary tunneling option for Pangolin deployments. This integration allows you to:
+<p align="center"><sub>Captured from the local test stack, with fake Cloudflare and Traefik APIs and demo Pangolin resources. <a href="docs/screenshots/README.md">See every screen in both themes</a>.</sub></p>
 
-- Expose Pangolin-managed services through Cloudflare's global network
-- Take advantage of Cloudflare's DDoS protection and caching capabilities
-- Provide an alternative remote access method alongside Pangolin's WireGuard tunnels
-- **NEW**: Manage multiple domains across different Cloudflare zones
-- **NEW**: Exclude specific resources from Cloudflare tunneling
-- **NEW**: Automatic cleanup of DNS records for deleted resources
+## What it does
 
-## Features
+You create resources in Pangolin as usual. This service watches the routers that Pangolin gives Traefik and keeps your Cloudflare Tunnel in step:
 
-- **Multi-Domain/Multi-Zone Support**: Configure multiple domains across different Cloudflare zones
-- **Resource Exclusion**: Ignore specific domains or patterns (e.g., Jellyfin for TOS compliance)
-- **Automatic DNS Cleanup**: Automatically remove DNS records when resources are deleted
-- **TLS Route Filtering**: Optionally skip or include TLS-enabled routes
-- **Multiple Entrypoints**: Support for multiple Traefik entrypoints
-- **Automatic Synchronization**: Real-time sync between Traefik and Cloudflare
-- **Robust Error Handling**: Retry logic with exponential backoff
-- **Structured Logging**: Comprehensive logging with configurable verbosity
+- Each hostname becomes a public hostname on your tunnel, routed to Traefik with the right Host header and TLS server name.
+- Each hostname gets a proxied CNAME to the tunnel in the matching Cloudflare zone.
+- When you delete a resource, its tunnel route and DNS record go away too.
+- Pangolin SSO keeps working, because requests still pass through Traefik and Pangolin's `badger` middleware.
 
-## Integration with Pangolin
+It suits Unraid, NAS and homelab setups that want Cloudflare's network and DDoS protection in front of Pangolin, or a second way in next to Pangolin's WireGuard tunnels.
 
-When used with Pangolin:
+| In Pangolin | On Cloudflare |
+| --- | --- |
+| `grafana.example.com` with SSO | Tunnel route to `https://traefik:443` and a CNAME to the tunnel. Pangolin still asks for sign-in. |
+| `media.example.com` that you'd rather keep off Cloudflare | Nothing, once `IGNORE_PATTERNS` matches it or you turn it off in the dashboard. |
+| A NAS that isn't behind Pangolin | Add it in the dashboard, for example `http://192.168.1.10:5000`. |
 
-1. Pangolin manages your internal resources
-2. Traefik (used by Pangolin) handles the local routing
-3. This tool synchronizes Traefik routes to Cloudflare tunnels
-4. Cloudflare provides an additional layer of protection and global distribution
+## Quick start
 
-This creates a combination where you can use Pangolin for secure local deployment via Cloudflare tunnels for public-facing services for Unraid/NAS users without opening ports or buying a VPS.
+You need a Cloudflare Tunnel run by `cloudflared`, an API token with the [permissions below](#cloudflare-api-token), and Docker Compose v2.
+
+1. Copy the example settings and fill in your IDs and token:
+
+   ```sh
+   cd example
+   cp .env.example .env
+   vi .env
+   ```
+
+2. Add the `traefik-cloudflare-tunnel` service from [`example/docker-compose.yml`](example/docker-compose.yml) to your Pangolin stack, or start the whole example:
+
+   ```sh
+   docker compose up -d
+   ```
+
+3. To use the dashboard, set `DASHBOARD_PASSWORD` to 12 or more characters and open [http://127.0.0.1:8090](http://127.0.0.1:8090). The example publishes it on this machine only. For a remote server, forward the port over SSH or put it behind your own reverse proxy.
+
+The image runs as user 65532 on an empty base image, with a read-only filesystem, no Linux capabilities and no Docker socket. Settings you change in the dashboard and the sync history live in the `/data` volume.
+
+## The dashboard
+
+The dashboard is optional. Without `DASHBOARD_PASSWORD` the service runs headless, as earlier versions did, and only answers `/healthz`.
+
+### Services
+
+Every hostname found in Pangolin or Traefik, with where it routes, whether Pangolin SSO protects it and whether its DNS record is ready. Filter for the ones that need attention, such as a hostname outside your zones or a DNS record that conflicts.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/02-services.png">
+  <img src="docs/screenshots/light/02-services.png" alt="Services page listing Pangolin hostnames with their origin, SSO badge, publish state and DNS state">
+</picture>
+
+### Change one hostname
+
+Turn a hostname off to take it and its DNS record off Cloudflare without touching Pangolin. You can also skip the origin certificate check or use HTTP/2 to the origin for one hostname. **Use defaults** removes your changes.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/03-edit-hostname.png">
+  <img src="docs/screenshots/light/03-edit-hostname.png" alt="Dialog with switches to publish the hostname, skip the origin certificate check and use HTTP/2">
+</picture>
+
+**Add hostname** publishes something that isn't behind Pangolin, such as `http://192.168.1.10:5000`. The service can use `http`, `https`, `tcp`, `ssh`, `rdp` or `smb`. A hostname you add here takes over from a Traefik router with the same name.
+
+### Activity
+
+Each sync that changed something or failed, with every tunnel and DNS change. **Preview changes** shows what the next sync would do before it runs. **Pause** stops all changes to Cloudflare, for example while you rework Pangolin, and **Resume** applies what changed in the meantime.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/04-activity.png">
+  <img src="docs/screenshots/light/04-activity.png" alt="Activity page with a sync that created DNS records and updated the tunnel routes">
+</picture>
+
+### Settings
+
+A read-only view of the configuration, with the environment variable behind each line. Tokens and the password are never shown.
+
+## How syncing works
+
+- The service reads routers every `POLL_INTERVAL` and syncs when they change. A full resync every `RESYNC_INTERVAL` also repairs changes made by hand in Cloudflare.
+- It reads routers from Traefik's API, or straight from Pangolin with `PANGOLIN_API_ENDPOINT`. Only routers on `TRAEFIK_ENTRYPOINTS` count. Routers that are disabled, or that have TLS settings while `SKIP_TLS_ROUTES=true`, are listed but not published. Routers that match only a pattern (`HostRegexp`) are skipped.
+- **If Pangolin or Traefik can't be read, nothing in Cloudflare changes.** Earlier versions could treat a failed read as "no resources" and remove every route.
+- Tunnel routes are written first, then DNS. A failed step is retried on the next poll, and the dashboard shows which one failed.
+- The tunnel's list of public hostnames is replaced by what this service manages, as before. Other tunnel settings, such as WARP routing, are kept. Add other hostnames in this dashboard rather than in Cloudflare's, or the next sync removes them.
+- DNS cleanup only deletes CNAMEs that point at this tunnel. A record that points elsewhere is replaced when `DNS_OVERWRITE=true` (the default, as before), or left alone and shown as a conflict when it is `false`.
 
 ## Configuration
 
-### Required Environment Variables
+Every setting is an environment variable. A setting marked *secret* can also be read from a file, for example `CLOUDFLARE_API_TOKEN_FILE=/run/secrets/cf_token`.
 
-| Environment Variable     | Type   | Description                                                  |
-| :----------------------- | ------ | ------------------------------------------------------------ |
-| CLOUDFLARED_TOKEN        | String | Token for the `cloudflared` daemon. This is the token provided after [creating a tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/install-and-setup/tunnel-guide/#1-create-a-tunnel). |
-| CLOUDFLARE_API_TOKEN     | String | A valid [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) |
-| CLOUDFLARE_ACCOUNT_ID    | String | Your account ID. Available in the URL at https://dash.cloudflare.com |
-| CLOUDFLARE_TUNNEL_ID     | String | The ID of your Cloudflare tunnel                             |
-| TRAEFIK_API_ENDPOINT     | String | The HTTP URI to Traefik's API (e.g., http://traefik:8080) |
-| TRAEFIK_SERVICE_ENDPOINT | String | The HTTP URI to Traefik's web entrypoint (e.g., https://traefik:443) |
+### Required
 
-### Zone Configuration (Choose One)
+| Variable | Description |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | API token, *secret*. See [permissions](#cloudflare-api-token). |
+| `CLOUDFLARE_ACCOUNT_ID` | Your account ID, shown in the address bar at dash.cloudflare.com. |
+| `CLOUDFLARE_TUNNEL_ID` | The tunnel's ID. |
+| `TRAEFIK_SERVICE_ENDPOINT` | Where `cloudflared` sends traffic, usually `https://traefik:443`. |
+| `TRAEFIK_ENTRYPOINTS` | Comma-separated entrypoints to publish, such as `web,websecure`. `TRAEFIK_ENTRYPOINT` still works. |
+| `TRAEFIK_API_ENDPOINT` or `PANGOLIN_API_ENDPOINT` | Where to read routers: Traefik's API, such as `http://traefik:8080`, or Pangolin, such as `http://pangolin:3001/api/v1`. |
 
-#### Single Zone (Legacy)
-| Environment Variable     | Type   | Description                                                  |
-| :----------------------- | ------ | ------------------------------------------------------------ |
-| CLOUDFLARE_ZONE_ID       | String | The Cloudflare zone ID of your site                         |
-| DOMAIN_NAME              | String | (Optional) The domain name used for this zone               |
+### Zones (choose one pair)
 
-#### Multi-Zone (NEW)
-| Environment Variable     | Type   | Description                                                  |
-| :----------------------- | ------ | ------------------------------------------------------------ |
-| CLOUDFLARE_ZONE_IDS      | String | Comma-separated list of Cloudflare zone IDs (e.g., `zone1,zone2,zone3`) |
-| DOMAIN_NAMES             | String | Comma-separated list of domain names matching the zones (e.g., `example.com,test.com,demo.com`) |
+| Variable | Description |
+| --- | --- |
+| `CLOUDFLARE_ZONE_ID` and `DOMAIN_NAME` | One zone. `DOMAIN_NAME` is optional with a single zone. |
+| `CLOUDFLARE_ZONE_IDS` and `DOMAIN_NAMES` | Several zones, comma-separated, in the same order. The longest matching domain wins, so `app.example.co.uk` goes to `example.co.uk` before `co.uk`. |
 
-**Note**: The order of zone IDs must match the order of domain names.
+### Optional
 
-### Entrypoint Configuration (Choose One)
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DASHBOARD_PASSWORD` | empty | Turns the dashboard on. 12 characters or more, *secret*. |
+| `DASHBOARD_AUTH` | `password` | `none` turns sign-in off. Use it only behind your own sign-in, such as Pangolin SSO. |
+| `DASHBOARD_ADDR` | `:8080` | Address the dashboard and `/healthz` listen on. |
+| `DASHBOARD_SECURE_COOKIE` | `false` | Set to `true` when you serve the dashboard over HTTPS. |
+| `PANGOLIN_API_TOKEN` | empty | Bearer token for `PANGOLIN_API_ENDPOINT`, *secret*. |
+| `SKIP_TLS_ROUTES` | `true` | Skip routers that have TLS settings. Pangolin's `websecure` routers have them, so set `false` to publish those. |
+| `ORIGIN_NO_TLS_VERIFY` | `true` | Don't check Traefik's certificate. You can change it per hostname in the dashboard. |
+| `IGNORE_PATTERNS` | empty | Comma-separated regular expressions for hostnames to skip, such as `^jellyfin\.,^plex\.`. |
+| `ENABLE_DNS_CLEANUP` | `true` | Remove CNAMEs to this tunnel that no hostname uses any more. |
+| `DNS_OVERWRITE` | `true` | Replace an existing A, AAAA or CNAME record for a published hostname. |
+| `POLL_INTERVAL` | `10s` | How often to read routers. At least `1s`. |
+| `RESYNC_INTERVAL` | `5m` | Full resync, even without changes. `0` turns it off. |
+| `DATA_DIR` | `/data` | Where dashboard settings and history are saved. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `LOG_FORMAT` | `text` | `json` for log collectors. |
+| `CLOUDFLARE_API_BASE_URL` | Cloudflare's API | Only for testing against the fake API. |
 
-| Environment Variable     | Type   | Description                                                  |
-| :----------------------- | ------ | ------------------------------------------------------------ |
-| TRAEFIK_ENTRYPOINTS      | String | Comma-separated list of Traefik entrypoints (e.g., `web,websecure`) |
-| TRAEFIK_ENTRYPOINT       | String | (Legacy) Single Traefik entrypoint (e.g., `web`)           |
+### Cloudflare API token
 
-### Optional Environment Variables
+Create a token at [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens). The service needs:
 
-| Environment Variable | Type    | Default | Description                                                  |
-| :------------------- | ------- | ------- | ------------------------------------------------------------ |
-| SKIP_TLS_ROUTES      | Boolean | `true`  | Skip routes with TLS configured. Set to `false` to include TLS routes |
-| POLL_INTERVAL        | String  | `10s`   | Polling interval (e.g., `10s`, `1m`, `30s`)                 |
-| LOG_LEVEL            | String  | `info`  | Log level (`debug` or `info`)                               |
-| IGNORE_PATTERNS      | String  | (empty) | Comma-separated regex patterns for domains to ignore (e.g., `^jellyfin\.,^media\.`) |
-| ENABLE_DNS_CLEANUP   | Boolean | `true`  | Automatically remove DNS records for deleted resources       |
+- Account → Cloudflare Tunnel → Edit
+- Zone → DNS → Edit, for each zone you publish in
 
-### Cloudflare Permissions
+A token made for 1.x, which also has Zero Trust Edit and User Details Read, keeps working.
 
-The `CLOUDFLARE_API_TOKEN` is your API token which can be created at: https://dash.cloudflare.com/profile/api-tokens
+### Health check
 
-Ensure the permissions for your Cloudflare token match the following:
+`/healthz` answers 200 while the last read of your routers worked, and 503 when it failed. The image runs `pangolin-cloudflare-tunnel health` as its Docker health check, so `docker ps` shows `healthy` or `unhealthy`.
 
-- Account -> Cloudflare Tunnel -> Edit
-- Account -> Zero Trust -> Edit
-- User -> User Details -> Read
-- Zone -> DNS -> Edit
+## Upgrading from 1.x
 
-## Example with Pangolin
+Your environment variables keep working, with the same defaults. The service reads its state from Cloudflare, so there is nothing to back up.
 
-This example shows how to integrate Cloudflare tunnels with a Pangolin deployment.
-
-1. First, set up Pangolin according to its [installation guide](https://docs.fossorial.io/Getting%20Started/quick-install)
-
-2. Create an `.env` file with your Cloudflare credentials:
-
-```bash
-cd example
-cp .env.example .env
-vi .env
-```
-
-3. Add this service to your existing Pangolin `docker-compose.yml`:
-
-```yaml
-name: pangolin
-services:
-  pangolin:
-    image: fosrl/pangolin:1.1.0
-    container_name: pangolin
-    restart: unless-stopped
-    volumes:
-      - ./config:/app/config
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/"]
-      interval: "3s"
-      timeout: "3s"
-      retries: 5
-    networks:
-      - pangolin_network
-
-  traefik:
-    image: traefik:v3.3.3
-    container_name: traefik
-    restart: unless-stopped
-    ports:
-      - 443:443
-      - 80:80
-      - 8080:8080
-    depends_on:
-      pangolin:
-        condition: service_healthy
-    command:
-      - --configFile=/etc/traefik/traefik_config.yml
-    environment:
-      - CLOUDFLARE_DNS_API_TOKEN=your_dns_api_token_here
-    volumes:
-      - ./config/traefik:/etc/traefik:ro
-      - ./config/letsencrypt:/letsencrypt
-      - ./config/traefik/logs:/var/log/traefik
-    networks:
-      - pangolin_network
-
-  cloudflared:
-    image: cloudflare/cloudflared:2025.4.0
-    container_name: cloudflared
-    restart: unless-stopped
-    command:
-      - tunnel
-      - --no-autoupdate
-      - run
-      - --token=your_cloudflared_token_here
-    networks:
-      - pangolin_network
-    depends_on:
-      - traefik
-
-  traefik-cloudflare-tunnel:
-    image: "hhftechnology/pangolin-cloudflare-tunnel:latest"
-    container_name: pangolin-cloudflare-tunnel
-    restart: unless-stopped
-    environment:
-      # Required Configuration
-      - CLOUDFLARE_API_TOKEN=your_api_token_here
-      - CLOUDFLARE_ACCOUNT_ID=your_account_id_here
-      - CLOUDFLARE_TUNNEL_ID=your_tunnel_id_here
-      - TRAEFIK_SERVICE_ENDPOINT=https://traefik:443
-      - TRAEFIK_API_ENDPOINT=http://traefik:8080
-      - TRAEFIK_ENTRYPOINTS=web,websecure
-
-      # Multi-Zone Configuration (NEW)
-      - CLOUDFLARE_ZONE_IDS=zone_id_1,zone_id_2
-      - DOMAIN_NAMES=example.com,test.com
-
-      # Optional Configuration
-      - POLL_INTERVAL=10s
-      - SKIP_TLS_ROUTES=false
-      - LOG_LEVEL=debug
-      - ENABLE_DNS_CLEANUP=true
-
-      # Resource Exclusion (NEW) - Ignore Jellyfin and media services
-      - IGNORE_PATTERNS=^jellyfin\.,^media\.
-    networks:
-      - pangolin_network
-    depends_on:
-      - traefik
-      - cloudflared
-
-networks:
-  pangolin_network:
-    driver: bridge
-    name: pangolin_network
-```
-
-4. Restart your Pangolin stack:
-
-```bash
-sudo docker compose up -d
-```
-
-5. Create resources in Pangolin as usual. Resources with the specified entrypoint will be automatically exposed through Cloudflare tunnels.
-
-## Use Cases
-
-### Multi-Domain Setup
-
-Manage multiple domains across different Cloudflare zones:
-
-```bash
-CLOUDFLARE_ZONE_IDS=zone1,zone2,zone3
-DOMAIN_NAMES=example.com,test.com,demo.com
-```
-
-### Resource Exclusion
-
-Exclude specific services that shouldn't use Cloudflare CDN (e.g., Jellyfin for TOS compliance):
-
-```bash
-IGNORE_PATTERNS=^jellyfin\.,^media\.,^plex\.
-```
-
-This will exclude:
-- `jellyfin.example.com`
-- `media.example.com`
-- `plex.example.com`
-
-### Automatic Cleanup
-
-Enable automatic DNS cleanup to remove records for deleted resources:
-
-```bash
-ENABLE_DNS_CLEANUP=true
-```
-
-When a resource is deleted from Traefik, its corresponding DNS record will be automatically removed from Cloudflare.
-
-## Architecture
-
-The application is structured with a clean, modular architecture:
-
-```
-.
-├── main.go                     # Application entry point
-├── internal/
-│   ├── config/                 # Configuration management
-│   ├── traefik/                # Traefik API client and router management
-│   ├── cloudflare/             # Cloudflare API client and operations
-│   ├── sync/                   # Synchronization orchestration
-│   └── errors/                 # Custom error types
-└── pkg/
-    └── retry/                  # Retry utility with exponential backoff
-```
-
-## Advanced Configuration
-
-### Multi-Host Setup with Gerbil
-
-You can use this tool with multiple Docker hosts on the same hypervisor layer while keeping Gerbil in your setup. This allows connecting multiple LXC containers (each running Docker) to a single centralized Pangolin instance.
-
-### Custom Polling Intervals
-
-Adjust the polling interval based on your needs:
-
-```bash
-POLL_INTERVAL=30s  # Less frequent polling (lower resource usage)
-POLL_INTERVAL=5s   # More frequent polling (faster updates)
-```
-
-### Debug Logging
-
-Enable debug logging for troubleshooting:
-
-```bash
-LOG_LEVEL=debug
-```
+- The dashboard stays off until you set `DASHBOARD_PASSWORD`. To keep dashboard settings across restarts, mount a volume at `/data`. Without one, the dashboard warns you.
+- The container runs as user 65532. A folder you mount at `/data` must be writable by that user. A new named volume is.
+- `latest` now follows releases and the `main` branch only. Earlier, every push to `dev` also replaced `latest`. Use the `dev` tag to follow development builds.
+- A failed read of Pangolin or Traefik no longer removes routes, and DNS cleanup only touches records that point at this tunnel.
 
 ## Troubleshooting
 
-### DNS Records Not Created
+| What you see | What to check |
+| --- | --- |
+| **No zone** on a hostname | The hostname must end in one of `DOMAIN_NAMES`, and the zone IDs must be in the same order. |
+| **DNS conflict** | Another record already uses the name and `DNS_OVERWRITE=false`. Remove that record, or set it to `true`. |
+| **Pangolin cannot be read** or **Traefik cannot be read** | The service can't reach the endpoint. Cloudflare is left as it was until it can. |
+| A Pangolin hostname shows **TLS router skipped** | Set `SKIP_TLS_ROUTES=false`. |
+| HTTP 403 errors from Cloudflare in the log | The token lacks a permission or a zone. |
+| The page says the dashboard was not built into this binary | You built the Go binary without running `pnpm build` in `web` first. |
 
-1. Check that your `CLOUDFLARE_API_TOKEN` has the correct permissions
-2. Verify that `CLOUDFLARE_ZONE_IDS` and `DOMAIN_NAMES` match correctly
-3. Enable debug logging to see detailed error messages
+Set `LOG_LEVEL=debug` for more detail. Logs never include the API token or the dashboard password.
 
-### Domain Not Matching Zone
+## Develop and test
 
-If you see warnings like "no matching zone", ensure:
-- The domain is a subdomain of one of your configured `DOMAIN_NAMES`
-- The order of `CLOUDFLARE_ZONE_IDS` matches `DOMAIN_NAMES`
+The Go service uses only the standard library and embeds the dashboard, which is built with React 19, Vite 8 and [Yet Another Design System](web/yads/README.md) through its semantic tokens only. You need Go 1.27, Node 24 and pnpm 12.15.0.
 
-### Resources Not Excluded
+```text
+main.go                    entry point, health and version commands
+internal/config            environment variables and validation
+internal/traefik           Traefik and Pangolin router clients, Host rule parsing
+internal/cloudflare        tunnel configuration and DNS client
+internal/reconcile         works out the desired state and applies it
+internal/store             dashboard settings and sync history in DATA_DIR
+internal/server            dashboard API, sign-in and security headers
+internal/fakes, cmd/fakes  stand-in Cloudflare and Traefik APIs for tests
+web/                       the dashboard
+```
 
-If the `IGNORE_PATTERNS` aren't working:
-- Check that your regex patterns are correct
-- Test patterns at https://regex101.com
-- Remember to escape special characters (e.g., `\.` for literal dots)
+### On Windows with Kiri
 
-## For More Information
+Run everything inside WSL Debian, where `docker` and `docker compose` already talk to Kiri. Install Node packages with pnpm only.
 
-- [Pangolin Documentation](https://docs.fossorial.io/Pangolin/)
-- [Cloudflare Tunnel Documentation](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/)
-- [Traefik Documentation](https://doc.traefik.io/traefik/)
+```powershell
+wsl -d Debian --cd ~ -e bash -lc 'cd ~/github/pangolin-cloudflare-tunnel && docker compose -f compose.dev.yml up -d --build'
+```
 
-## Contributing
+[`compose.dev.yml`](compose.dev.yml) builds the image from your checkout and starts it against fake Cloudflare and Traefik APIs seeded with demo Pangolin resources, so nothing reaches your real account. Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and sign in with `local-dev-password`. The fake APIs listen on ports 18081 and 18082, so you can change things while you watch:
 
-Contributions are welcome! Please feel free to submit issues or pull requests.
+```sh
+# Make Traefik fail, then restore the demo routers
+curl -X POST -d '{"status":503}' http://127.0.0.1:18082/_fake/status
+curl -X POST http://127.0.0.1:18082/_fake/reset
+# See what the fake Cloudflare holds now
+curl http://127.0.0.1:18081/_fake/state
+```
+
+Stop it with `docker compose -f compose.dev.yml down -v`.
+
+### Tests
+
+```sh
+go vet ./...
+go test -race ./...
+cd web
+pnpm install --frozen-lockfile
+pnpm test                                  # unit tests, including the design system rules
+pnpm exec playwright install --with-deps chromium
+pnpm e2e                                   # builds, then runs the real service against the fakes
+pnpm screenshots                           # refreshes docs/screenshots
+```
+
+`pnpm e2e` starts the fake APIs and the service on loopback ports 18080 to 18082 by itself. To test the Kiri stack instead, run `E2E_BASE_URL=http://127.0.0.1:8080 E2E_PASSWORD=local-dev-password pnpm exec playwright test`.
+
+For dashboard work, run `go run ./cmd/fakes` and the service with the variables from `compose.dev.yml`, then `pnpm dev` in `web`. Vite forwards `/api` to the service on port 8080.
+
+## Get help and contribute
+
+Ask on the [HHF Technology forum](https://forum.hhf.technology) or [open an issue](https://github.com/hhftechnology/pangolin-cloudflare-tunnel/issues). Keep tokens and passwords out of screenshots and logs.
+
+- [Pangolin documentation](https://docs.fossorial.io/Pangolin/)
+- [Cloudflare Tunnel documentation](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/)
+- [Traefik documentation](https://doc.traefik.io/traefik/)
 
 ## License
 
-This project follows the MIT license.
+MIT

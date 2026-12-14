@@ -1,30 +1,392 @@
-// Package cloudflare provides Cloudflare API client and tunnel management.
+// Package cloudflare is a small client for the parts of the Cloudflare v4 API
+// this service needs: a remotely managed tunnel's configuration and status,
+// and DNS records.
+//
+// Errors never include the API token, request bodies or provider messages, so
+// they are safe to log and to show in the dashboard.
 package cloudflare
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-
-	"github.com/cloudflare/cloudflare-go"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"time"
 )
 
-// Client wraps the Cloudflare API client
+// Client talks to the Cloudflare API for one account and tunnel.
 type Client struct {
-	api *cloudflare.API
+	base, token, account, tunnel string
+	http                         *http.Client
+	maxRetries                   int
+	sleep                        func(context.Context, time.Duration) error
 }
 
-// NewClient creates a new Cloudflare API client
-func NewClient(apiToken string) (*Client, error) {
-	api, err := cloudflare.NewWithAPIToken(apiToken)
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize Cloudflare API client: %w", err)
-	}
-
+// New returns a client. base is normally https://api.cloudflare.com/client/v4.
+func New(base, token, accountID, tunnelID string) *Client {
 	return &Client{
-		api: api,
-	}, nil
+		base: base, token: token, account: accountID, tunnel: tunnelID,
+		maxRetries: 3,
+		sleep:      sleepCtx,
+		http: &http.Client{
+			Timeout: 20 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
 }
 
-// API returns the underlying Cloudflare API client
-func (c *Client) API() *cloudflare.API {
-	return c.api
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// ErrInvalidResponse reports a response that did not match the API contract.
+var ErrInvalidResponse = errors.New("cloudflare returned an invalid or incomplete response")
+
+// APIError is a non-successful API response.
+type APIError struct {
+	Status int
+	Code   int
+}
+
+func (e *APIError) Error() string {
+	hint := map[int]string{
+		400: "check the request settings",
+		401: "check that the API token is valid",
+		403: "check the token permissions and account",
+		404: "check the account, tunnel and zone IDs",
+		409: "the record already exists",
+		429: "rate limited, it will retry later",
+	}[e.Status]
+	if hint == "" {
+		hint = "check Cloudflare status"
+	}
+	if e.Code > 0 {
+		return fmt.Sprintf("cloudflare API returned HTTP %d (code %d), %s", e.Status, e.Code, hint)
+	}
+	return fmt.Sprintf("cloudflare API returned HTTP %d, %s", e.Status, hint)
+}
+
+type envelope struct {
+	Success bool            `json:"success"`
+	Result  json.RawMessage `json:"result"`
+	Info    *pageInfo       `json:"result_info"`
+	Errors  []struct {
+		Code int `json:"code"`
+	} `json:"errors"`
+}
+
+type pageInfo struct {
+	Page       int `json:"page"`
+	PerPage    int `json:"per_page"`
+	TotalPages int `json:"total_pages"`
+	Count      int `json:"count"`
+	TotalCount int `json:"total_count"`
+}
+
+func retryable(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusInternalServerError:
+		return true
+	}
+	return false
+}
+
+func retryAfter(h http.Header, attempt int) time.Duration {
+	delay := 500 * time.Millisecond << attempt
+	if v := h.Get("Retry-After"); v != "" {
+		if s, err := strconv.Atoi(v); err == nil && s >= 0 {
+			delay = time.Duration(s) * time.Second
+		} else if t, err := http.ParseTime(v); err == nil {
+			delay = max(0, time.Until(t))
+		}
+	}
+	return min(delay, 30*time.Second)
+}
+
+// do sends one API request with retries. Reads retry on 429 and 5xx. Writes
+// retry only on 429, which Cloudflare sends before doing any work.
+func (c *Client) do(ctx context.Context, method, path string, body, result any) (*pageInfo, error) {
+	if c.token == "" {
+		return nil, errors.New("cloudflare API token is not set")
+	}
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return nil, errors.New("could not encode the cloudflare request")
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+		if err != nil {
+			return nil, errors.New("could not build the cloudflare request")
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("Accept", "application/json")
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if method == http.MethodGet && attempt < c.maxRetries {
+				if err := c.sleep(ctx, retryAfter(nil, attempt)); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			return nil, errors.New("cloudflare API is unreachable")
+		}
+		if attempt < c.maxRetries && retryable(resp.StatusCode) &&
+			(method == http.MethodGet || resp.StatusCode == http.StatusTooManyRequests) {
+			delay := retryAfter(resp.Header, attempt)
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if err := c.sleep(ctx, delay); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		info, err := decode(resp, result)
+		resp.Body.Close()
+		return info, err
+	}
+}
+
+func decode(resp *http.Response, result any) (*pageInfo, error) {
+	const maxBody = 16 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil || len(raw) > maxBody {
+		return nil, ErrInvalidResponse
+	}
+	var env envelope
+	jsonErr := json.Unmarshal(raw, &env)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 || (jsonErr == nil && !env.Success) {
+		e := &APIError{Status: resp.StatusCode}
+		if jsonErr == nil && len(env.Errors) > 0 {
+			e.Code = env.Errors[0].Code
+		}
+		return nil, e
+	}
+	if jsonErr != nil {
+		return nil, ErrInvalidResponse
+	}
+	if result != nil {
+		if len(env.Result) == 0 || bytes.Equal(env.Result, []byte("null")) || json.Unmarshal(env.Result, result) != nil {
+			return nil, ErrInvalidResponse
+		}
+	}
+	return env.Info, nil
+}
+
+func (c *Client) tunnelPath() (string, error) {
+	if !validID.MatchString(c.account) || !validID.MatchString(c.tunnel) {
+		return "", errors.New("cloudflare account or tunnel ID is invalid")
+	}
+	return "/accounts/" + c.account + "/cfd_tunnel/" + c.tunnel, nil
+}
+
+func dnsPath(zoneID string) (string, error) {
+	if !validID.MatchString(zoneID) {
+		return "", errors.New("cloudflare zone ID is invalid")
+	}
+	return "/zones/" + zoneID + "/dns_records", nil
+}
+
+// Tunnel is the status of a Cloudflare Tunnel.
+type Tunnel struct {
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Status      string       `json:"status"`
+	ConfigSrc   string       `json:"config_src,omitempty"`
+	Connections []Connection `json:"connections"`
+}
+
+// Connection is one cloudflared connection to the Cloudflare edge.
+type Connection struct {
+	ColoName           string    `json:"colo_name"`
+	OpenedAt           time.Time `json:"opened_at"`
+	OriginIP           string    `json:"origin_ip,omitempty"`
+	ClientVersion      string    `json:"client_version,omitempty"`
+	IsPendingReconnect bool      `json:"is_pending_reconnect"`
+}
+
+// Tunnel returns the tunnel's name, health and connections.
+func (c *Client) Tunnel(ctx context.Context) (Tunnel, error) {
+	path, err := c.tunnelPath()
+	if err != nil {
+		return Tunnel{}, err
+	}
+	var t Tunnel
+	if _, err := c.do(ctx, http.MethodGet, path, nil, &t); err != nil {
+		return Tunnel{}, err
+	}
+	if t.ID == "" {
+		return Tunnel{}, ErrInvalidResponse
+	}
+	return t, nil
+}
+
+// IngressRule is one rule in a tunnel's ingress list.
+type IngressRule struct {
+	Hostname      string         `json:"hostname,omitempty"`
+	Path          string         `json:"path,omitempty"`
+	Service       string         `json:"service"`
+	OriginRequest *OriginRequest `json:"originRequest,omitempty"`
+}
+
+// OriginRequest holds the per-rule origin settings this service manages.
+type OriginRequest struct {
+	HTTPHostHeader   string `json:"httpHostHeader,omitempty"`
+	OriginServerName string `json:"originServerName,omitempty"`
+	NoTLSVerify      *bool  `json:"noTLSVerify,omitempty"`
+	HTTP2Origin      *bool  `json:"http2Origin,omitempty"`
+}
+
+type configResult struct {
+	Config map[string]json.RawMessage `json:"config"`
+}
+
+// Ingress returns the tunnel's current ingress rules.
+func (c *Client) Ingress(ctx context.Context) ([]IngressRule, error) {
+	_, rules, err := c.configuration(ctx)
+	return rules, err
+}
+
+func (c *Client) configuration(ctx context.Context) (map[string]json.RawMessage, []IngressRule, error) {
+	path, err := c.tunnelPath()
+	if err != nil {
+		return nil, nil, err
+	}
+	var res configResult
+	if _, err := c.do(ctx, http.MethodGet, path+"/configurations", nil, &res); err != nil {
+		return nil, nil, err
+	}
+	if res.Config == nil {
+		res.Config = map[string]json.RawMessage{}
+	}
+	var rules []IngressRule
+	if raw, ok := res.Config["ingress"]; ok && !bytes.Equal(raw, []byte("null")) {
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return nil, nil, ErrInvalidResponse
+		}
+	}
+	return res.Config, rules, nil
+}
+
+// SetIngress replaces the ingress rules and keeps every other setting of the
+// remote configuration, such as warp-routing and global origin settings.
+func (c *Client) SetIngress(ctx context.Context, rules []IngressRule) error {
+	if len(rules) == 0 || rules[len(rules)-1].Hostname != "" || rules[len(rules)-1].Path != "" {
+		return errors.New("ingress rules must end with a catch-all rule")
+	}
+	cfg, _, err := c.configuration(ctx)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return errors.New("could not encode ingress rules")
+	}
+	cfg["ingress"] = raw
+	path, _ := c.tunnelPath()
+	_, err = c.do(ctx, http.MethodPut, path+"/configurations", map[string]any{"config": cfg}, nil)
+	return err
+}
+
+// DNSRecord is a DNS record in a zone.
+type DNSRecord struct {
+	ID      string `json:"id,omitempty"`
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Proxied *bool  `json:"proxied,omitempty"`
+	TTL     int    `json:"ttl,omitempty"`
+	Comment string `json:"comment,omitempty"`
+}
+
+const maxDNSPages = 500
+
+// DNSRecords returns every record in the zone, following pagination.
+func (c *Client) DNSRecords(ctx context.Context, zoneID string) ([]DNSRecord, error) {
+	path, err := dnsPath(zoneID)
+	if err != nil {
+		return nil, err
+	}
+	var all []DNSRecord
+	for page := 1; page <= maxDNSPages; page++ {
+		var batch []DNSRecord
+		q := url.Values{"page": {strconv.Itoa(page)}, "per_page": {"100"}}
+		info, err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, &batch)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if info == nil || info.TotalPages <= page || len(batch) == 0 {
+			return all, nil
+		}
+	}
+	return nil, errors.New("cloudflare returned too many pages of DNS records")
+}
+
+// CreateDNS creates a record and returns it with its ID.
+func (c *Client) CreateDNS(ctx context.Context, zoneID string, rec DNSRecord) (DNSRecord, error) {
+	path, err := dnsPath(zoneID)
+	if err != nil {
+		return DNSRecord{}, err
+	}
+	rec.ID = ""
+	var out DNSRecord
+	_, err = c.do(ctx, http.MethodPost, path, rec, &out)
+	return out, err
+}
+
+// UpdateDNS overwrites the record with the given ID.
+func (c *Client) UpdateDNS(ctx context.Context, zoneID, id string, rec DNSRecord) error {
+	path, err := dnsPath(zoneID)
+	if err != nil {
+		return err
+	}
+	if !validID.MatchString(id) {
+		return errors.New("cloudflare record ID is invalid")
+	}
+	rec.ID = ""
+	_, err = c.do(ctx, http.MethodPut, path+"/"+id, rec, nil)
+	return err
+}
+
+// DeleteDNS removes the record with the given ID.
+func (c *Client) DeleteDNS(ctx context.Context, zoneID, id string) error {
+	path, err := dnsPath(zoneID)
+	if err != nil {
+		return err
+	}
+	if !validID.MatchString(id) {
+		return errors.New("cloudflare record ID is invalid")
+	}
+	_, err = c.do(ctx, http.MethodDelete, path+"/"+id, nil, nil)
+	return err
 }

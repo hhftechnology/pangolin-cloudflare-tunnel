@@ -1,0 +1,194 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GO_VERSION: '1.27.5'
+  NODE_VERSION: '24.22.1'
+  PNPM_VERSION: '12.15.0'
+
+jobs:
+  go:
+    name: Go tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.mod
+      - name: Format, vet and test
+        run: |
+          go mod verify
+          go mod tidy -diff
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then echo "Not gofmt'd: $unformatted"; exit 1; fi
+          go vet ./...
+          go test -race -shuffle=on -timeout=5m -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -1
+      - name: Fuzz
+        run: |
+          go test -run='^$' -fuzz='^FuzzParseRule$' -fuzztime=30s ./internal/traefik
+          go test -run='^$' -fuzz='^FuzzDecodeEnvelope$' -fuzztime=30s ./internal/cloudflare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-coverage
+          path: coverage.out
+
+  web:
+    name: Dashboard tests and end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.mod
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Unit tests
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run format:check
+          pnpm test
+      - name: End-to-end tests against the real service and fake APIs
+        working-directory: web
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm run e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            web/playwright-report
+            web/test-results
+
+  image:
+    name: Image build and scan
+    needs: [go, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build for the scan
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: pct:scan
+          build-args: VERSION=ci-${{ github.sha }}
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
+          provenance: false
+      - name: Check the image runs unprivileged and stays small
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect -f '{{.Config.User}}' pct:scan)" = "65532:65532"
+          size=$(docker image inspect -f '{{.Size}}' pct:scan)
+          echo "Image size: $((size / 1024 / 1024)) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$size" -lt $((40 * 1024 * 1024))
+          docker run --rm --read-only --cap-drop ALL pct:scan version
+      - name: Scan for vulnerabilities
+        run: |
+          set -euo pipefail
+          scanner=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          docker save -o /tmp/image.tar pct:scan
+          db=$(mktemp -d)
+          ready=false
+          for registry in mirror.gcr.io ghcr.io; do
+            if docker run --rm -v "$db:/cache" "$scanner" image --cache-dir /cache \
+              --db-repository "$registry/aquasec/trivy-db:2" --download-db-only --no-progress; then
+              ready=true; break
+            fi
+            sleep 5
+          done
+          test "$ready" = true
+          docker run --rm -v /tmp/image.tar:/image.tar:ro -v "$db:/cache" "$scanner" image --cache-dir /cache \
+            --skip-db-update --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --no-progress
+
+  publish:
+    name: Publish to Docker Hub
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Work out the tags
+        id: tags
+        env:
+          NAMESPACE: ${{ secrets.DOCKERHUB_USERNAME }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="docker.io/$NAMESPACE/pangolin-cloudflare-tunnel"
+          tags=("$image:sha-${SHA::7}")
+          version="$REF_NAME-${SHA::7}"
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+            version="$major.$minor.$patch"
+            tags+=("$image:$version" "$image:$major.$minor" "$image:$major" "$image:latest")
+          elif [[ "$REF_TYPE" == branch && ( "$REF_NAME" == main || "$REF_NAME" == dev ) ]]; then
+            tags+=("$image:$REF_NAME")
+            if [[ "$REF_NAME" == main ]]; then tags+=("$image:latest"); fi
+          fi
+          {
+            echo "version=$version"
+            echo "tags<<EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ steps.tags.outputs.version }}
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max

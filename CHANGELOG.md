@@ -1,0 +1,24 @@
+# Changelog
+
+## 2.0.0 (unreleased)
+
+### Added
+
+- A web dashboard, off unless `DASHBOARD_PASSWORD` is set: tunnel health, every hostname with its state and DNS record, Pangolin SSO badges, sync history, preview, pause and resume, and a read-only view of the settings.
+- Turn a hostname off, skip its origin certificate check or use HTTP/2 for it, without touching Pangolin.
+- Publish hostnames that aren't behind Pangolin, such as a NAS.
+- Read routers straight from Pangolin with `PANGOLIN_API_ENDPOINT` and `PANGOLIN_API_TOKEN`.
+- `DNS_OVERWRITE`, `RESYNC_INTERVAL`, `LOG_FORMAT`, `DATA_DIR` and `_FILE` variants for secrets.
+- `/healthz` and a Docker health check.
+- Go tests with the race detector and fuzzing, frontend unit tests, and Playwright end-to-end tests against fake Cloudflare and Traefik APIs.
+
+### Changed
+
+- Rewritten on Go's standard library only.
+- If Pangolin or Traefik can't be read, Cloudflare is left alone instead of being emptied.
+- DNS cleanup only deletes CNAMEs that point at this tunnel.
+- Other tunnel settings, such as WARP routing, are kept when the public hostnames are updated.
+- Traefik's router list is read across all pages.
+- The image is built on an empty base, runs as user 65532 and is about 13 MB.
+- `latest` follows releases and `main` only. Development builds use the `dev` tag.
+- The token no longer needs Zero Trust Edit or User Details Read.

@@ -1,0 +1,244 @@
+// Types mirror the Go API in internal/server and internal/reconcile.
+
+export type Session = {
+  authenticated: boolean;
+  authMode: "password" | "none";
+  csrfToken?: string;
+  version: string;
+};
+
+export type HostOverride = {
+  disabled?: boolean;
+  noTLSVerify?: boolean | null;
+  http2Origin?: boolean;
+};
+
+export type HostStatus =
+  | "published"
+  | "disabled"
+  | "ignored"
+  | "tls-skipped"
+  | "no-zone"
+  | "other-entrypoint"
+  | "router-disabled"
+  | "pattern-rule"
+  | "invalid"
+  | "shadowed";
+
+export type DNSState =
+  "ok" | "create" | "update" | "conflict" | "unknown" | "error" | "";
+
+export type Host = {
+  hostname: string;
+  source: "traefik" | "pangolin" | "manual";
+  routers?: string[];
+  ruleId?: string;
+  service: string;
+  zone?: string;
+  zoneId?: string;
+  status: HostStatus;
+  reason?: string;
+  noTLSVerify: boolean;
+  http2Origin: boolean;
+  protected: boolean;
+  pangolinUI: boolean;
+  override?: HostOverride;
+  dns?: DNSState;
+};
+
+export type Connection = {
+  colo_name: string;
+  opened_at: string;
+  origin_ip?: string;
+  client_version?: string;
+  is_pending_reconnect?: boolean;
+};
+
+export type Tunnel = {
+  id: string;
+  name: string;
+  status: string;
+  config_src?: string;
+  connections: Connection[] | null;
+};
+
+export type EngineStatus = {
+  source: string;
+  paused: boolean;
+  syncing: boolean;
+  lastPoll: string;
+  lastPollError?: string;
+  lastSync: string;
+  nextResync: string;
+  routers: number;
+  hosts: Host[];
+  warnings: string[];
+  tunnel?: Tunnel;
+  tunnelError?: string;
+};
+
+export type Rule = {
+  id: string;
+  hostname: string;
+  service: string;
+  noTLSVerify?: boolean;
+  http2Origin?: boolean;
+  disabled?: boolean;
+  createdAt: string;
+};
+
+export type Operation = {
+  kind: "ingress" | "dns";
+  action: string;
+  target: string;
+  detail?: string;
+  result: "success" | "failed" | "skipped" | "planned";
+  error?: string;
+};
+
+export type Run = {
+  id: string;
+  trigger: string;
+  startedAt: string;
+  finishedAt: string;
+  result: "success" | "unchanged" | "partial" | "failed";
+  published: number;
+  error?: string;
+  operations: Operation[] | null;
+};
+
+export type Zone = { id: string; domain: string };
+
+export type Settings = {
+  accountId: string;
+  tunnelId: string;
+  tunnelTarget: string;
+  zones: Zone[];
+  routerSource: string;
+  routerEndpoint: string;
+  entrypoints: string[];
+  serviceEndpoint: string;
+  skipTLSRoutes: boolean;
+  originNoTLSVerify: boolean;
+  pollSeconds: number;
+  resyncSeconds: number;
+  ignorePatterns: string[];
+  dnsCleanup: boolean;
+  dnsOverwrite: boolean;
+  persistent: boolean;
+  authMode: string;
+  version: string;
+  warnings: string[];
+};
+
+export type State = {
+  status: EngineStatus;
+  rules: Rule[] | null;
+  overrides: Record<string, HostOverride> | null;
+  history: Run[] | null;
+  settings: Settings;
+  healthy: boolean;
+};
+
+export type DNSChange = {
+  action: "create" | "update" | "delete" | "conflict";
+  zoneId: string;
+  zone?: string;
+  name: string;
+  recordId?: string;
+  type?: string;
+  from?: string;
+  to?: string;
+  reason?: string;
+};
+
+export type Plan = {
+  hosts: Host[];
+  ingressChanged: boolean;
+  ingressAdded: string[] | null;
+  ingressRemoved: string[] | null;
+  dns: DNSChange[] | null;
+  warnings: string[] | null;
+};
+
+export type RuleInput = {
+  hostname: string;
+  service: string;
+  noTLSVerify: boolean;
+  http2Origin: boolean;
+  disabled: boolean;
+};
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+
+export function client(csrf?: string, onExpire?: () => void) {
+  async function request<T>(
+    method: Method,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    let response: Response;
+    try {
+      response = await fetch("/api" + path, {
+        method,
+        cache: "no-store",
+        credentials: "same-origin",
+        redirect: "error",
+        headers: {
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(csrf && method !== "GET" ? { "X-CSRF-Token": csrf } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new ApiError(
+        "Could not reach the service. Check that it is running.",
+        0,
+      );
+    }
+    if (response.status === 401 && csrf) onExpire?.();
+    if (!response.ok) {
+      const message = await response.json().catch(() => null);
+      throw new ApiError(
+        message?.error ||
+          "The request failed (" + response.status + "). Try again.",
+        response.status,
+      );
+    }
+    if (response.status === 204) return undefined as T;
+    return response.json() as Promise<T>;
+  }
+  const host = (name: string) => "/hosts/" + encodeURIComponent(name);
+  const rule = (id: string) => "/rules/" + encodeURIComponent(id);
+  return {
+    session: () => request<Session>("GET", "/session"),
+    login: (password: string) =>
+      request<Session>("POST", "/login", { password }),
+    logout: () => request<void>("POST", "/logout"),
+    state: () => request<State>("GET", "/state"),
+    plan: () => request<Plan>("GET", "/plan"),
+    sync: () => request<Run>("POST", "/sync", {}),
+    pause: (paused: boolean) =>
+      request<{ paused: boolean }>("PUT", "/pause", { paused }),
+    setHost: (name: string, o: HostOverride) =>
+      request<HostOverride>("PUT", host(name), o),
+    resetHost: (name: string) => request<void>("DELETE", host(name)),
+    createRule: (r: RuleInput) => request<Rule>("POST", "/rules", r),
+    updateRule: (id: string, r: RuleInput) => request<Rule>("PUT", rule(id), r),
+    deleteRule: (id: string) => request<void>("DELETE", rule(id)),
+  };
+}
+
+export type Api = ReturnType<typeof client>;
+
+export const errorText = (error: unknown) =>
+  error instanceof Error ? error.message : "Could not reach the service.";
