@@ -49,6 +49,9 @@ export type Host = {
   protectedPartly?: boolean;
   route?: RouteState;
   pangolinUI: boolean;
+  accessManaged?: boolean;
+  accessVerified?: boolean;
+  accessPolicyId?: string;
   override?: HostOverride;
   dns?: DNSState;
 };
@@ -136,6 +139,7 @@ export type Settings = {
   maxRemovePercent: number;
   persistent: boolean;
   authMode: string;
+  accessSetup?: boolean;
   version: string;
   warnings: string[];
 };
@@ -171,6 +175,15 @@ export type Plan = {
   unreadableZones?: string[] | null;
   dns: DNSChange[] | null;
   warnings: string[] | null;
+};
+
+export type AccessPolicy = { id: string; name: string };
+export type AccessPreview = {
+  id: string;
+  hostname: string;
+  service: string;
+  policy: string;
+  expires: string;
 };
 
 export type RuleInput = {
@@ -245,6 +258,19 @@ export function client(csrf?: string, onExpire?: () => void) {
     plan: (signal?: AbortSignal) =>
       request<Plan>("GET", "/plan", undefined, signal),
     sync: () => request<Run>("POST", "/sync", {}),
+    accessPolicies: (signal?: AbortSignal) =>
+      request<AccessPolicy[]>("GET", "/access/policies", undefined, signal),
+    previewAccess: (hostname: string, service: string, policyId: string) =>
+      request<AccessPreview>("POST", "/access/preview", {
+        hostname,
+        service,
+        policyId,
+      }),
+    applyAccess: (reviewId: string) =>
+      request<{ hostname: string; status: string }>("POST", "/access/apply", {
+        reviewId,
+        confirm: true,
+      }),
     pause: (paused: boolean) =>
       request<{ paused: boolean }>("PUT", "/pause", { paused }),
     setHost: (name: string, o: HostOverride) =>

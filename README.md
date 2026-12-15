@@ -201,6 +201,12 @@ Your environment variables keep working, with the same defaults. The service rea
 
 Set `LOG_LEVEL=debug` for more detail. Logs never include the API token or the dashboard password.
 
+## Protect a new hostname with Cloudflare Access
+
+The optional [Cloudflare Access setup](docs/cloudflare-access.md) links an existing reusable Allow policy,
+verifies connector-side enforcement, then publishes the new hostname. It does not change existing routes
+or policies.
+
 ## Develop and test
 
 The Go service uses only the standard library and embeds the dashboard, which is built with React 19, Vite 8 and [Yet Another Design System](web/yads/README.md) through its semantic tokens only. You need Go 1.27, Node 24 and pnpm 12.15.0.

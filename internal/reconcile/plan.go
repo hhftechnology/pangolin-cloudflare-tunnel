@@ -74,9 +74,12 @@ type Host struct {
 	// the next sync removes it) or failed (the last write did not land).
 	Route string `json:"route,omitempty"`
 	// PangolinUI marks Pangolin's own dashboard and API.
-	PangolinUI bool                `json:"pangolinUI"`
-	Override   *store.HostOverride `json:"override,omitempty"`
-	DNS        string              `json:"dns,omitempty"`
+	PangolinUI     bool                `json:"pangolinUI"`
+	AccessManaged  bool                `json:"accessManaged,omitempty"`
+	AccessVerified bool                `json:"accessVerified,omitempty"`
+	AccessPolicyID string              `json:"accessPolicyId,omitempty"`
+	Override       *store.HostOverride `json:"override,omitempty"`
+	DNS            string              `json:"dns,omitempty"`
 }
 
 // DNSChange is one planned DNS change.
@@ -151,6 +154,16 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		byName[h.Hostname] = &h
 		order = append(order, h.Hostname)
 		return &h
+	}
+
+	// Reservations suppress automatic publication even if a router appears mid-review.
+	for name, access := range st.Access {
+		h := add(Host{Hostname: name, Source: "manual", RuleID: access.Marker, Service: access.Service,
+			AccessManaged: true, AccessVerified: access.Published, AccessPolicyID: access.PolicyID})
+		classify(cfg, h, !access.Published || !access.Ready())
+		if !access.Published {
+			h.Reason = "Protected publication is on hold until Access, ingress and DNS are verified"
+		}
 	}
 
 	// Rules added in the dashboard take precedence over Traefik.
@@ -270,6 +283,13 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 			or.NoTLSVerify = boolPtr(h.NoTLSVerify)
 		} else if h.NoTLSVerify {
 			or.NoTLSVerify = boolPtr(true)
+		}
+		if h.AccessManaged {
+			a := st.Access[h.Hostname]
+			if !a.Ready() {
+				continue
+			}
+			or.Access = accessOrigin(a)
 		}
 		if h.HTTP2Origin {
 			or.HTTP2Origin = boolPtr(true)
@@ -441,7 +461,12 @@ func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Hos
 			if h.ZoneID != zone.ID || h.Status != StatusPublished {
 				continue
 			}
-			hostChanges := planHost(cfg, zone, h.Hostname, target, byName[h.Hostname])
+			var hostChanges []DNSChange
+			if h.AccessManaged {
+				hostChanges = planProtectedDNS(zone, h.Hostname, target, records)
+			} else {
+				hostChanges = planHost(cfg, zone, h.Hostname, target, byName[h.Hostname])
+			}
 			h.DNS = DNSOK
 			for _, c := range hostChanges {
 				switch c.Action {
@@ -632,6 +657,9 @@ func mergeManagedIngress(cfg *config.Config, desired, current []cloudflare.Ingre
 		var owned cloudflare.OriginRequest
 		if wanted.OriginRequest != nil {
 			owned = *wanted.OriginRequest
+		}
+		if len(owned.Access) > 0 {
+			origin.Access = owned.Access
 		}
 		origin.HTTPHostHeader, origin.OriginServerName = owned.HTTPHostHeader, owned.OriginServerName
 		origin.NoTLSVerify, origin.HTTP2Origin, origin.MatchSNIToHost = owned.NoTLSVerify, owned.HTTP2Origin, owned.MatchSNIToHost

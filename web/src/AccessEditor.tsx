@@ -1,0 +1,165 @@
+import { useEffect, useState } from "react";
+import type { Ui } from "./App";
+import {
+  errorText,
+  type AccessPolicy,
+  type AccessPreview,
+  type Host,
+} from "./api";
+import { Banner, Button, Field, Form, TextField, field } from "./ui";
+import { Select } from "../yads/components/Select";
+
+export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
+  const [policies, setPolicies] = useState<AccessPolicy[]>();
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [review, setReview] = useState<AccessPreview>();
+  const [input, setInput] = useState({
+    hostname: pending?.hostname ?? "",
+    service: pending?.service ?? "",
+    policyId: pending?.accessPolicyId ?? "",
+  });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void ui.api
+      .accessPolicies(controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) setPolicies(rows);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(errorText(err));
+      });
+    return () => controller.abort();
+  }, [ui.api, retry]);
+
+  if (error || (policies && policies.length === 0)) {
+    return (
+      <div className="stack">
+        <Banner
+          type={error ? "danger" : "warning"}
+          title={error || "No eligible reusable Allow policies were found"}
+        />
+        <p className="subtle">
+          Create a reusable Cloudflare Allow policy with explicit email
+          addresses or email domains, then refresh this list. This dashboard
+          does not edit policies.
+        </p>
+        <div className="line">
+          <Button appearance="secondary" onClick={ui.close}>
+            Close
+          </Button>
+          <Button
+            onClick={() => {
+              setError("");
+              setPolicies(undefined);
+              setRetry((n) => n + 1);
+            }}
+          >
+            Refresh policies
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (!policies) return <p role="status">Loading reusable Allow policies…</p>;
+
+  if (review) {
+    return (
+      <Form
+        submit="Create Access app and publish"
+        cancel={() => setReview(undefined)}
+        action={async () => {
+          try {
+            await ui.api.applyAccess(review.id);
+          } catch (e) {
+            setReview(undefined);
+            await ui.refresh();
+            throw e;
+          }
+          ui.close();
+          await ui.refresh();
+        }}
+      >
+        <p>
+          Protect <strong>{review.hostname}</strong> with{" "}
+          <strong>{review.policy}</strong> before publishing it.
+        </p>
+        <p className="subtle">
+          Origin: <code>{review.service}</code>. The tunnel will require a
+          Cloudflare Access token for this application. If a check fails, the
+          hostname stays on hold. Existing hostnames and policies will not
+          change.
+        </p>
+        <p className="subtle small">
+          Review expires at {new Date(review.expires).toLocaleTimeString()}.
+        </p>
+      </Form>
+    );
+  }
+
+  return (
+    <Form
+      submit="Preview protection"
+      cancel={ui.close}
+      action={async (data) => {
+        const next = {
+          hostname: field(data, "hostname"),
+          service: field(data, "service"),
+          policyId: field(data, "policyId"),
+        };
+        if (!policies.some((p) => p.id === next.policyId)) {
+          throw new Error("Select an eligible reusable Allow policy.");
+        }
+        setInput(next);
+        setReview(
+          await ui.api.previewAccess(
+            next.hostname,
+            next.service,
+            next.policyId,
+          ),
+        );
+      }}
+    >
+      <p className="subtle">
+        Cloudflare Access is set up only for a new exact hostname. Continue an
+        interrupted setup with the same origin and policy.
+      </p>
+      <TextField
+        name="hostname"
+        label="New hostname"
+        defaultValue={input.hostname}
+        readOnly={!!pending}
+        placeholder="app.example.com"
+        autoComplete="off"
+        required
+      />
+      <TextField
+        name="service"
+        type="url"
+        label="HTTP(S) origin"
+        defaultValue={input.service}
+        readOnly={!!pending}
+        placeholder="http://app:8080"
+        autoComplete="off"
+        required
+      />
+      <Field label="Reusable Allow policy">
+        <Select
+          name="policyId"
+          placeholder="Select an Allow policy"
+          defaultValue={input.policyId || null}
+          required
+        >
+          {policies
+            .filter((p) => !pending || p.id === pending.accessPolicyId)
+            .map((p) => (
+              <Select.Item key={p.id} value={p.id}>
+                {p.name}
+              </Select.Item>
+            ))}
+        </Select>
+      </Field>
+    </Form>
+  );
+}

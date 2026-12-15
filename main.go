@@ -103,6 +103,9 @@ func run(ctx context.Context, logOut io.Writer) error {
 	}
 	cf := cloudflare.New(cfg.CloudflareAPIBase, cfg.CloudflareToken, cfg.CloudflareAccountID, cfg.CloudflareTunnelID)
 	engine := reconcile.New(cfg, src, cf, st, log)
+	if cfg.AccessEnabled() {
+		engine.UseAccess(cloudflare.New(config.DefaultCloudflareAPI, cfg.AccessToken, cfg.CloudflareAccountID, cfg.CloudflareTunnelID))
+	}
 
 	handler := server.New(server.Options{Config: cfg, Engine: engine, Store: st, Log: log, UI: webui.FS(), Version: Version})
 	srv := &http.Server{
