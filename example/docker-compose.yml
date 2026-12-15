@@ -104,6 +104,7 @@ services:
 
       # Dashboard: set a password of 12 or more characters to turn it on
       - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD:-}
+      - DASHBOARD_UPDATE_CHECK=${DASHBOARD_UPDATE_CHECK:-true}
 
       # Optional
       - IGNORE_PATTERNS=${IGNORE_PATTERNS:-}

@@ -5,6 +5,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,13 +29,15 @@ const (
 
 // Config holds the effective application configuration.
 type Config struct {
-	CloudflareToken     string
-	CloudflareAccountID string
-	CloudflareTunnelID  string
-	CloudflareAPIBase   string
-	AccessToken         string
-	AccessTeam          string
-	Zones               []Zone
+	CloudflareToken       string
+	CloudflareAccountID   string
+	CloudflareTunnelID    string
+	CloudflareAPIBase     string
+	AccessToken           string
+	AccessTeam            string
+	Zones                 []Zone
+	TunnelProfilesKey     []byte
+	IsolatedTunnelProfile bool
 
 	TraefikAPIEndpoint     string
 	PangolinAPIEndpoint    string
@@ -74,6 +77,7 @@ type Zone struct {
 
 // Dashboard configures the web interface.
 type Dashboard struct {
+	UpdateCheck  bool
 	Addr         string
 	Auth         string
 	Password     string
@@ -132,6 +136,7 @@ func LoadFrom(src Source) (*Config, error) {
 		DataDir:                l.strDefault("DATA_DIR", "/data"),
 		LogFormat:              strings.ToLower(l.strDefault("LOG_FORMAT", "text")),
 		Dashboard: Dashboard{
+			UpdateCheck:  l.boolean("DASHBOARD_UPDATE_CHECK", true),
 			Addr:         l.strDefault("DASHBOARD_ADDR", ":8080"),
 			Auth:         strings.ToLower(l.strDefault("DASHBOARD_AUTH", AuthPassword)),
 			Password:     l.secret("DASHBOARD_PASSWORD"),
@@ -158,6 +163,16 @@ func LoadFrom(src Source) (*Config, error) {
 		return nil, err
 	}
 	cfg.Zones = zones
+	if path := l.str("TUNNEL_PROFILES_KEY_FILE"); path != "" {
+		key, err := src.ReadFile(path)
+		if err != nil || len(key) > 128 {
+			return nil, errors.New("TUNNEL_PROFILES_KEY_FILE could not be read as an encryption key")
+		}
+		cfg.TunnelProfilesKey, err = base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(string(key)))
+		if err != nil || len(cfg.TunnelProfilesKey) != 32 {
+			return nil, errors.New("TUNNEL_PROFILES_KEY_FILE must contain exactly 32 bytes encoded as standard base64")
+		}
+	}
 	patterns, err := l.patterns()
 	if err != nil {
 		return nil, err
@@ -315,18 +330,32 @@ func (l *loader) patterns() ([]*regexp.Regexp, error) {
 	return out, nil
 }
 
+// HasLegacyTunnel detects complete or partial environment tunnel input.
+// Partial legacy input still fails validation instead of silently disappearing.
+func (c *Config) HasLegacyTunnel() bool {
+	return c.CloudflareToken != "" || c.CloudflareAccountID != "" || c.CloudflareTunnelID != "" || len(c.Zones) > 0 ||
+		c.AccessToken != "" || c.AccessTeam != ""
+}
+
 // Validate reports missing or malformed settings.
 func (c *Config) Validate() error {
+	profileOnly := len(c.TunnelProfilesKey) == 32 && !c.HasLegacyTunnel()
+	if len(c.TunnelProfilesKey) > 0 && (len(c.TunnelProfilesKey) != 32 || c.Dashboard.Auth != AuthPassword || c.Dashboard.Password == "" || c.CloudflareAPIBase != DefaultCloudflareAPI) {
+		return errors.New("encrypted tunnel profiles require a password-protected dashboard and the official Cloudflare API")
+	}
+
 	var missing []string
 	need := func(ok bool, name string) {
 		if !ok {
 			missing = append(missing, name)
 		}
 	}
-	need(c.CloudflareToken != "", "CLOUDFLARE_API_TOKEN")
-	need(c.CloudflareAccountID != "", "CLOUDFLARE_ACCOUNT_ID")
-	need(c.CloudflareTunnelID != "", "CLOUDFLARE_TUNNEL_ID")
-	need(len(c.Zones) > 0, "CLOUDFLARE_ZONE_ID or CLOUDFLARE_ZONE_IDS+DOMAIN_NAMES")
+	if !profileOnly {
+		need(c.CloudflareToken != "", "CLOUDFLARE_API_TOKEN")
+		need(c.CloudflareAccountID != "", "CLOUDFLARE_ACCOUNT_ID")
+		need(c.CloudflareTunnelID != "", "CLOUDFLARE_TUNNEL_ID")
+		need(len(c.Zones) > 0, "CLOUDFLARE_ZONE_ID or CLOUDFLARE_ZONE_IDS+DOMAIN_NAMES")
+	}
 	need(c.TraefikAPIEndpoint != "" || c.PangolinAPIEndpoint != "", "TRAEFIK_API_ENDPOINT or PANGOLIN_API_ENDPOINT")
 	need(len(c.TraefikEntrypoints) > 0, "TRAEFIK_ENTRYPOINTS or TRAEFIK_ENTRYPOINT")
 	need(c.TraefikServiceEndpoint != "", "TRAEFIK_SERVICE_ENDPOINT")
@@ -334,10 +363,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
 	}
 
-	if !idPattern.MatchString(c.CloudflareAccountID) {
+	if !profileOnly && !idPattern.MatchString(c.CloudflareAccountID) {
 		return errors.New("CLOUDFLARE_ACCOUNT_ID has an invalid format")
 	}
-	if !idPattern.MatchString(c.CloudflareTunnelID) {
+	if !profileOnly && !idPattern.MatchString(c.CloudflareTunnelID) {
 		return errors.New("CLOUDFLARE_TUNNEL_ID has an invalid format")
 	}
 	for i, z := range c.Zones {

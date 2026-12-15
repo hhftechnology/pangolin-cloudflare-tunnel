@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -22,6 +23,7 @@ import (
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/config"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/reconcile"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/store"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/updates"
 )
 
 // Engine is the part of the sync engine the API uses.
@@ -37,13 +39,15 @@ type Engine interface {
 
 // Options configures the server.
 type Options struct {
-	Config  *config.Config
-	Engine  Engine
-	Store   *store.Store
-	Log     *slog.Logger
-	UI      fs.FS
-	Version string
-	Now     func() time.Time
+	Config   *config.Config
+	Engine   Engine
+	Store    *store.Store
+	Log      *slog.Logger
+	UI       fs.FS
+	Version  string
+	Profiles ProfileDirectory
+	Updates  func() updates.Status
+	Now      func() time.Time
 }
 
 const (
@@ -53,10 +57,12 @@ const (
 
 // Server is an http.Handler.
 type Server struct {
-	opt           Options
-	auth          *auth
-	mux           *http.ServeMux
-	accessReviews accessReviews
+	opt             Options
+	auth            *auth
+	mux             *http.ServeMux
+	accessReviews   accessReviews
+	profileMu       sync.Mutex
+	profileHandlers map[string]*Server
 }
 
 // New builds the handler. When the dashboard is disabled only /healthz is served.
@@ -68,7 +74,7 @@ func New(opt Options) *Server {
 		opt.Now = time.Now
 	}
 	d := opt.Config.Dashboard
-	s := &Server{opt: opt, auth: newAuth(d.Auth, d.Password, d.SecureCookie, opt.Now), mux: http.NewServeMux()}
+	s := &Server{opt: opt, auth: newAuth(d.Auth, d.Password, d.SecureCookie, opt.Now), mux: http.NewServeMux(), profileHandlers: make(map[string]*Server)}
 	s.mux.HandleFunc("GET /healthz", s.healthz)
 	if !d.Enabled() {
 		return s
@@ -76,6 +82,12 @@ func New(opt Options) *Server {
 	s.mux.HandleFunc("GET /api/session", s.session)
 	s.mux.HandleFunc("POST /api/login", s.login)
 	s.mux.HandleFunc("POST /api/logout", s.logout)
+	s.mux.Handle("GET /api/profiles", s.private(s.listProfiles))
+	s.mux.Handle("POST /api/profiles", s.private(s.createProfile))
+	s.mux.Handle("PUT /api/profiles/{id}", s.private(s.updateProfile))
+	s.mux.Handle("POST /api/profiles/{id}/activate", s.private(s.activateProfile))
+	s.mux.Handle("POST /api/profiles/{id}/deactivate", s.private(s.deactivateProfile))
+	s.mux.Handle("GET /api/updates", s.private(s.updates))
 	s.mux.Handle("GET /api/state", s.private(s.state))
 	s.mux.Handle("GET /api/plan", s.private(s.plan))
 	s.mux.Handle("POST /api/sync", s.private(s.sync))
@@ -110,7 +122,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
 	}
-	s.mux.ServeHTTP(w, r)
+	if !s.serveProfile(w, r) {
+		s.mux.ServeHTTP(w, r)
+	}
+}
+
+func (s *Server) updates(w http.ResponseWriter, _ *http.Request) {
+	if s.opt.Updates == nil {
+		writeJSON(w, http.StatusOK, updates.Status{})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.opt.Updates())
 }
 
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {

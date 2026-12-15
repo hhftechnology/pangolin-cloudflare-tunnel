@@ -67,6 +67,21 @@ The image runs as user 65532 on an empty base image, with a read-only filesystem
 
 The dashboard is optional. Without `DASHBOARD_PASSWORD` the service runs headless, as earlier versions did, and only answers `/healthz`.
 
+### Update the manager image
+
+A dashboard notice appears only when a newer stable release has a matching image for this architecture on Docker Hub. Development builds are not compared with stable releases. The check runs at startup and every six hours; it does not send credentials or change containers.
+
+Read the linked release notes and back up the manager state before upgrading. Pin the manager's image to the named version in your Compose file, then pull and recreate only that service (called `traefik-cloudflare-tunnel` in the example; use your own service name):
+
+```sh
+docker compose pull traefik-cloudflare-tunnel
+docker compose up -d --no-deps traefik-cloudflare-tunnel
+```
+
+Confirm the new version, dashboard health and expected tunnel routes. The manager image and the `cloudflared` connector image are separate. This upgrade does not replace or restart the connector.
+
+Maintainers: a stable `vX.Y.Z` tag push creates a GitHub release only after CI publishes the versioned image and verifies the matching digest and both Linux architectures. Existing release notes are left untouched. Use repository tag protection to limit who can create release tags if your process requires it.
+
 ### Services
 
 Every hostname found in Pangolin or Traefik, with where it routes, whether requests pass Pangolin's auth check (the `badger` middleware, which applies each resource's SSO, password or PIN settings) and whether its DNS record is ready. Filter for the ones that need attention, such as a hostname outside your zones or a DNS record that conflicts.
@@ -149,6 +164,7 @@ Every setting is an environment variable. A setting marked *secret* can also be 
 | `DASHBOARD_AUTH` | `password` | `none` turns sign-in off. Use it only behind your own sign-in, such as Pangolin SSO. |
 | `DASHBOARD_ADDR` | `:8080` | Address the dashboard and `/healthz` listen on. |
 | `DASHBOARD_SECURE_COOKIE` | `false` | Set to `true` when you serve the dashboard over HTTPS. |
+| `DASHBOARD_UPDATE_CHECK` | `true` | Check public GitHub releases and the official manager image tag from the server in the background. Set to `false` for an offline dashboard. |
 | `PANGOLIN_API_TOKEN` | empty | Bearer token for `PANGOLIN_API_ENDPOINT`: the `traefik.config_token` from Pangolin's `config/config.yml`, if it has one. *Secret*. |
 | `SKIP_TLS_ROUTES` | `true` | Skip routers whose TLS settings name domains or options. Pangolin 1.28 adds TLS domains when `prefer_wildcard_cert` is on, so set `false` to publish those routers. |
 | `ORIGIN_NO_TLS_VERIFY` | `true` | Don't check Traefik's certificate. You can change it per hostname in the dashboard. |
@@ -206,6 +222,10 @@ Set `LOG_LEVEL=debug` for more detail. Logs never include the API token or the d
 The optional [Cloudflare Access setup](docs/cloudflare-access.md) links an existing reusable Allow policy,
 verifies connector-side enforcement, then publishes the new hostname. It does not change existing routes
 or policies.
+
+## Multiple Cloudflare tunnels
+
+Set up encrypted [tunnel profiles](docs/tunnel-profiles.md) to publish different Pangolin domains through existing tunnels without running multiple copies of the dashboard.
 
 ## Develop and test
 

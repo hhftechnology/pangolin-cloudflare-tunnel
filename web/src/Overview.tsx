@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { Run } from "./api";
 import type { Ui } from "./App";
+import { CloudflaredUpdates } from "./CloudflaredUpdates";
 import { counts, triggerLabel } from "./hosts";
 import { ago, Banner, Brand, plural, StatusBadge, when } from "./ui";
 
@@ -278,6 +279,15 @@ export function Overview({ ui }: { ui: Ui }) {
         </div>
       </section>
 
+      <CloudflaredUpdates
+        connections={
+          status.tunnelError ||
+          !["healthy", "degraded"].includes(tunnel?.status ?? "")
+            ? []
+            : connections
+        }
+        latest={ui.updates?.cloudflared}
+      />
       <section className="panel" aria-labelledby="recent">
         <div className="bar panel-head">
           <h2 id="recent" className="line">

@@ -4,7 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "../src/App";
 import type { Session, State } from "../src/api";
-import { host, state as fixture } from "./fixtures";
+import { environmentProfile, host, state as fixture } from "./fixtures";
 
 type Call = {
   path: string;
@@ -42,6 +42,8 @@ function setup({
     const custom = await respond?.(call);
     if (custom) return custom;
     if (call.path === "/session") return Response.json(session);
+    if (call.path === "/profiles")
+      return Response.json({ enabled: false, profiles: [environmentProfile] });
     if (call.path === "/state") return Response.json(state);
     if (call.path === "/sync")
       return Response.json({ ...state.history![0], result: "success" });
@@ -288,7 +290,11 @@ it("pauses, syncs and previews changes from the header", async () => {
   history.replaceState(null, "", "/#Activity");
   const { writes } = setup();
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Pause" }));
+  const pause = await screen.findByRole("button", { name: "Pause" });
+  await waitFor(() =>
+    expect((pause as HTMLButtonElement).disabled).toBe(false),
+  );
+  await user.click(pause);
   expect(
     await screen.findByText(/Syncing paused\. Cloudflare stays as it is/),
   ).toBeDefined();
@@ -798,4 +804,61 @@ it("shows an Access verification issue without counting the host as published", 
   expect(screen.queryByText("managed.example.com")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Needs attention" }));
   expect(screen.getByText("managed.example.com")).toBeDefined();
+});
+
+it("shows a cached manager release without changing a deployment", async () => {
+  const release = {
+    version: "2.10.0",
+    url: "https://github.com/hhftechnology/pangolin-cloudflare-tunnel/releases/tag/v2.10.0",
+  };
+  const { calls, writes } = setup({
+    respond(c) {
+      if (c.path === "/updates") return Response.json({ manager: release });
+    },
+  });
+  const user = userEvent.setup();
+  const link = await screen.findByRole("link", { name: "View release notes" });
+  expect(link.getAttribute("href")).toBe(release.url);
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  expect(screen.getByText("Manager update available: 2.10.0")).toBeDefined();
+  await user.click(
+    screen.getByRole("button", { name: "Dismiss manager update" }),
+  );
+  expect(screen.queryByText("Manager update available: 2.10.0")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(
+    await screen.findByRole("heading", { name: "Settings", level: 1 }),
+  ).toBeDefined();
+  expect(calls.filter((c) => c.path === "/updates")).toHaveLength(1);
+  expect(writes()).toEqual([]);
+});
+
+it("lets a profile-only installation recover from a catalogue error without unscoped state requests", async () => {
+  let reads = 0;
+  const { calls } = setup({
+    respond: (c) => {
+      if (c.path !== "/profiles") return undefined;
+      return reads++ === 0
+        ? Response.json(
+            { error: "Tunnel profiles unavailable." },
+            { status: 503 },
+          )
+        : Response.json({ enabled: true, profiles: [] });
+    },
+  });
+  const user = userEvent.setup();
+  expect(await screen.findByText("Tunnel profiles unavailable.")).toBeDefined();
+  await user.click(
+    screen.getByRole("button", { name: "Retry loading tunnels" }),
+  );
+  expect(
+    await screen.findByText("No tunnel profile is configured."),
+  ).toBeDefined();
+  await user.click(
+    screen.getByRole("button", { name: "Open tunnel settings" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Add tunnel profile" }),
+  ).toBeDefined();
+  expect(calls.filter((c) => c.path === "/state")).toHaveLength(0);
 });

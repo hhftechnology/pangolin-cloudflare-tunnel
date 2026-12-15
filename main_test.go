@@ -103,6 +103,7 @@ func TestRun(t *testing.T) {
 		"DATA_DIR":                 t.TempDir(),
 		"DASHBOARD_ADDR":           addr,
 		"DASHBOARD_PASSWORD":       "a-long-test-password",
+		"DASHBOARD_UPDATE_CHECK":   "false",
 	} {
 		t.Setenv(k, v)
 	}

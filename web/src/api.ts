@@ -1,5 +1,8 @@
 // Types mirror the Go API in internal/server and internal/reconcile.
 
+export type ReleaseNotice = { version: string; url: string };
+export type Updates = { manager?: ReleaseNotice; cloudflared?: ReleaseNotice };
+
 export type Session = {
   authenticated: boolean;
   authMode: "password" | "none";
@@ -120,6 +123,35 @@ export type Run = {
 
 export type Zone = { id: string; domain: string };
 
+export type TunnelProfile = {
+  id: string;
+  label: string;
+  accountId: string;
+  tunnelId: string;
+  zones: Zone[];
+  accessTeam?: string;
+  hasToken: boolean;
+  hasAccessToken: boolean;
+  active: boolean;
+  legacy?: boolean;
+};
+
+export type TunnelProfiles = { enabled: boolean; profiles: TunnelProfile[] };
+
+export type ProfileUpdate = {
+  label: string;
+  token?: string;
+  accessTeam?: string;
+  accessToken?: string;
+};
+
+export type ProfileCreate = ProfileUpdate & {
+  accountId: string;
+  tunnelId: string;
+  zones: Zone[];
+  token: string;
+};
+
 export type Settings = {
   accountId: string;
   tunnelId: string;
@@ -206,7 +238,11 @@ export class ApiError extends Error {
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
 
-export function client(csrf?: string, onExpire?: () => void) {
+export function client(
+  csrf?: string,
+  onExpire?: () => void,
+  profileId?: string,
+) {
   async function request<T>(
     method: Method,
     path: string,
@@ -223,6 +259,15 @@ export function client(csrf?: string, onExpire?: () => void) {
         headers: {
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           ...(csrf && method !== "GET" ? { "X-CSRF-Token": csrf } : {}),
+          ...(profileId &&
+          path !== "/session" &&
+          path !== "/login" &&
+          path !== "/logout" &&
+          path !== "/updates" &&
+          path !== "/profiles" &&
+          !path.startsWith("/profiles/")
+            ? { "X-PCT-Profile": profileId }
+            : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal,
@@ -249,13 +294,27 @@ export function client(csrf?: string, onExpire?: () => void) {
   }
   const host = (name: string) => "/hosts/" + encodeURIComponent(name);
   const rule = (id: string) => "/rules/" + encodeURIComponent(id);
+  const profile = (id: string) => "/profiles/" + encodeURIComponent(id);
   return {
+    profiles: (signal?: AbortSignal) =>
+      request<TunnelProfiles>("GET", "/profiles", undefined, signal),
+    createProfile: (input: ProfileCreate) =>
+      request<TunnelProfile>("POST", "/profiles", input),
+    updateProfile: (id: string, input: ProfileUpdate) =>
+      request<unknown>("PUT", profile(id), input),
+    setProfileActive: (id: string, active: boolean) =>
+      request<unknown>(
+        "POST",
+        profile(id) + (active ? "/activate" : "/deactivate"),
+      ),
     session: () => request<Session>("GET", "/session"),
     login: (password: string) =>
       request<Session>("POST", "/login", { password }),
     logout: () => request<void>("POST", "/logout"),
     state: (signal?: AbortSignal) =>
       request<State>("GET", "/state", undefined, signal),
+    updates: (signal?: AbortSignal) =>
+      request<Updates>("GET", "/updates", undefined, signal),
     plan: (signal?: AbortSignal) =>
       request<Plan>("GET", "/plan", undefined, signal),
     sync: () => request<Run>("POST", "/sync", {}),

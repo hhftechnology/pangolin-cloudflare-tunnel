@@ -15,12 +15,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/cloudflare"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/config"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/reconcile"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/server"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/store"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/traefik"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/updates"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/webui"
 )
 
@@ -101,13 +101,33 @@ func run(ctx context.Context, logOut io.Writer) error {
 	} else {
 		src = traefik.NewClient(cfg.TraefikAPIEndpoint)
 	}
-	cf := cloudflare.New(cfg.CloudflareAPIBase, cfg.CloudflareToken, cfg.CloudflareAccountID, cfg.CloudflareTunnelID)
-	engine := reconcile.New(cfg, src, cf, st, log)
-	if cfg.AccessEnabled() {
-		engine.UseAccess(cloudflare.New(config.DefaultCloudflareAPI, cfg.AccessToken, cfg.CloudflareAccountID, cfg.CloudflareTunnelID))
+	if len(cfg.TunnelProfilesKey) != 0 {
+		src = reconcile.NewSharedSource(src, min(cfg.PollInterval/2, 2*time.Second))
+	}
+	ctx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	directory, err := newTunnelDirectory(ctx, cfg, src, log)
+	if err != nil {
+		return err
 	}
 
-	handler := server.New(server.Options{Config: cfg, Engine: engine, Store: st, Log: log, UI: webui.FS(), Version: Version})
+	var primary *reconcile.Engine
+	var engine server.Engine = dashboardOnlyEngine{}
+	if cfg.HasLegacyTunnel() {
+		primary, _ = makeTunnelEngine(cfg, src, st, log)
+		engine = primary
+	}
+	var scoped server.ProfileDirectory
+	if directory != nil {
+		scoped = directory
+	}
+	opt := server.Options{Config: cfg, Engine: engine, Store: st, Log: log, UI: webui.FS(), Version: Version, Profiles: scoped}
+	var checker *updates.Checker
+	if cfg.Dashboard.Enabled() && cfg.Dashboard.UpdateCheck {
+		checker = updates.New(Version)
+		opt.Updates = checker.Status
+	}
+	handler := server.New(opt)
 	srv := &http.Server{
 		Addr:              cfg.Dashboard.Addr,
 		Handler:           handler,
@@ -130,8 +150,12 @@ func run(ctx context.Context, logOut io.Writer) error {
 		log.Warn("dashboard is off: set DASHBOARD_PASSWORD (12+ characters), or DASHBOARD_AUTH=none behind your own sign-in")
 	}
 
-	ctx, cancelRun := context.WithCancel(ctx)
-	defer cancelRun()
+	if checker != nil {
+		go checker.Run(ctx)
+	}
+	if directory != nil {
+		directory.startSaved()
+	}
 	errc := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -139,7 +163,12 @@ func run(ctx context.Context, logOut io.Writer) error {
 		}
 	}()
 	done := make(chan struct{})
-	go func() { engine.Run(ctx); close(done) }()
+	go func() {
+		defer close(done)
+		if primary != nil {
+			primary.Run(ctx)
+		}
+	}()
 
 	select {
 	case <-ctx.Done():
@@ -151,5 +180,8 @@ func run(ctx context.Context, logOut io.Writer) error {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	<-done
+	if directory != nil {
+		directory.waitForShutdown()
+	}
 	return err
 }

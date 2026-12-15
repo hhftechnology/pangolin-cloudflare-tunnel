@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { environmentProfile, state as dashboardFixture } from "./fixtures";
 import {
   addRouter,
   blockOtherOrigins,
@@ -357,4 +358,176 @@ test("a failed sign-out keeps the session after reload until the server revokes 
   await page.reload();
   await expect(signInHeading).toBeVisible();
   expect((await page.request.get("/api/state")).status()).toBe(401);
+});
+
+test("scopes services and previews to the selected tunnel and requires explicit activation", async ({
+  page,
+}) => {
+  const profile = {
+    ...environmentProfile,
+    id: "fixture-profile",
+    label: "Second tunnel",
+    legacy: false,
+    active: false,
+  };
+  const existing = [
+    environmentProfile,
+    ...Array.from({ length: 9 }, (_, index) => ({
+      ...environmentProfile,
+      id: "fixture-" + (index + 1),
+      label: "Existing tunnel " + (index + 1),
+      legacy: false,
+    })),
+  ];
+  let created = false;
+  let activateCalls = 0;
+  let deactivateCalls = 0;
+  const selectedHeaders: string[] = [];
+  const scope = (route: import("@playwright/test").Route) =>
+    route.request().headers()["x-pct-profile"];
+
+  await page.route("**/api/profiles**", async (route) => {
+    expect(scope(route)).toBeUndefined();
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/deactivate")) {
+      deactivateCalls++;
+      profile.active = false;
+      return route.fulfill({ json: profile });
+    }
+    if (path.endsWith("/activate")) {
+      activateCalls++;
+      profile.active = true;
+      return route.fulfill({ json: profile });
+    }
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toEqual({
+        label: profile.label,
+        accountId: "a".repeat(32),
+        tunnelId: "00000000-0000-0000-0000-000000000001",
+        zones: [{ id: "b".repeat(32), domain: "second.example.net" }],
+        token: "synthetic-ui-test-value",
+      });
+      created = true;
+      return route.fulfill({ status: 201, json: profile });
+    }
+    return route.fulfill({
+      json: {
+        enabled: true,
+        profiles: [...existing, ...(created ? [profile] : [])],
+      },
+    });
+  });
+  await page.route("**/api/state", (route) => {
+    const id = scope(route) ?? "";
+    selectedHeaders.push(id);
+    const fixture = dashboardFixture();
+    fixture.status.hosts = fixture.status.hosts.slice(0, 1).map((host) => ({
+      ...host,
+      hostname:
+        id === profile.id ? "second.example.net" : "original.example.org",
+    }));
+    return route.fulfill({ json: fixture });
+  });
+  await page.route("**/api/plan", (route) => {
+    expect(scope(route)).toBe(profile.id);
+    return route.fulfill({
+      json: { hosts: [], ingressChanged: false, dns: [], warnings: [] },
+    });
+  });
+
+  await page.setViewportSize({ width: 390, height: 840 });
+  await signIn(page);
+  await open(page, "Settings");
+  await page.getByRole("button", { name: "Add tunnel profile" }).click();
+  const modal = page.getByRole("dialog");
+  await modal.getByLabel("Profile name").fill(profile.label);
+  await modal.getByLabel("Cloudflare account ID").fill("a".repeat(32));
+  await modal
+    .getByLabel("Cloudflare tunnel ID")
+    .fill("00000000-0000-0000-0000-000000000001");
+  await modal.getByLabel("Zone domain 1").fill("second.example.net");
+  await modal.getByLabel("Zone ID 1").fill("b".repeat(32));
+  const token = modal.getByLabel("Tunnel/DNS API token", { exact: true });
+  await expect(token).toHaveAttribute("type", "password");
+  await token.fill("synthetic-ui-test-value");
+  await modal.getByRole("button", { name: "Create inactive profile" }).click();
+
+  const picker = page.getByRole("combobox", { name: "Tunnel profile" });
+  await expect(picker).toContainText("Second tunnel (inactive)");
+  await expect(page.getByText("synthetic-ui-test-value")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Sync now" })).toBeDisabled();
+  expect(activateCalls).toBe(0);
+
+  await open(page, "Services");
+  await expect(
+    page.getByText("second.example.net", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Add hostname", exact: true }),
+  ).toHaveCount(0);
+  expect(selectedHeaders).toContain(profile.id);
+  await open(page, "Activity");
+  await page.getByRole("button", { name: "Preview changes" }).click();
+  await expect(
+    modal.getByRole("heading", { name: "Pending changes" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await open(page, "Settings");
+  await page.getByRole("button", { name: "Activate", exact: true }).click();
+  expect(activateCalls).toBe(0);
+  await modal
+    .getByRole("button", { name: "Activate profile", exact: true })
+    .click();
+  await expect(page.getByRole("button", { name: "Sync now" })).toBeEnabled();
+  expect(activateCalls).toBe(1);
+
+  await page.getByRole("button", { name: "Deactivate", exact: true }).click();
+  await modal
+    .getByRole("button", { name: "Deactivate profile", exact: true })
+    .click();
+  await expect(page.getByRole("button", { name: "Sync now" })).toBeDisabled();
+  expect(deactivateCalls).toBe(1);
+  await picker.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("option")).toHaveCount(11);
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  await expect(picker).toContainText("Default tunnel");
+  await open(page, "Services");
+  await expect(
+    page.getByText("original.example.org", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("second.example.net", { exact: true }),
+  ).toHaveCount(0);
+  expect(selectedHeaders).toContain("default");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("shows a verified manager image update from the cached endpoint", async ({
+  page,
+  baseURL,
+}) => {
+  const title = "Manager update available: 2.10.0";
+  const releaseURL =
+    "https://github.com/hhftechnology/pangolin-cloudflare-tunnel/releases/tag/v2.10.0";
+  await page.route(new URL("/api/updates", baseURL).href, (route) =>
+    route.fulfill({
+      json: { manager: { version: "2.10.0", url: releaseURL } },
+    }),
+  );
+  await signIn(page);
+  await expect(page.getByText(title)).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "View release notes" }),
+  ).toHaveAttribute("href", releaseURL);
+  await page.getByRole("button", { name: "Dismiss manager update" }).click();
+  await expect(page.getByText(title)).toHaveCount(0);
+  await open(page, "Settings");
+  await expect(page.getByText(title)).toHaveCount(0);
 });

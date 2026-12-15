@@ -1,4 +1,4 @@
-import type { Host, State } from "../src/api";
+import type { Host, State, TunnelProfile } from "../src/api";
 
 export const host = (h: Partial<Host> & { hostname: string }): Host => ({
   source: "pangolin",
@@ -155,3 +155,15 @@ export function state(overrides: Partial<State> = {}): State {
     ...overrides,
   };
 }
+
+export const environmentProfile: TunnelProfile = {
+  id: "default",
+  label: "Default tunnel",
+  accountId: "",
+  tunnelId: "",
+  zones: [],
+  hasToken: true,
+  hasAccessToken: false,
+  active: true,
+  legacy: true,
+};

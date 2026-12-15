@@ -25,6 +25,7 @@ x-tunnel-env: &tunnel-env
   SKIP_TLS_ROUTES: "false"
   POLL_INTERVAL: 2s
   DASHBOARD_PASSWORD: test-stack-placeholder-password
+  DASHBOARD_UPDATE_CHECK: "false"
 
 services:
   pangolin:

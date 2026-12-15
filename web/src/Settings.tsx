@@ -31,9 +31,10 @@ export function Settings({ ui }: { ui: Ui }) {
       <div className="heading">
         <h2>Configuration</h2>
         <p className="subtle">
-          Read from environment variables at startup. Change them in your
-          compose file and restart the container. The API token and dashboard
-          password are never shown.
+          {ui.managedProfile
+            ? "Cloudflare account, tunnel, and zones come from the selected profile. Router and service options come from the deployment environment."
+            : "Read from environment variables at startup. Change them in your compose file and restart the container."}{" "}
+          The API token and dashboard password are never shown.
         </p>
       </div>
       {s.warnings.map((w) => (
@@ -44,16 +45,25 @@ export function Settings({ ui }: { ui: Ui }) {
           Cloudflare
         </h2>
         <dl>
-          <Row label="Account" env="CLOUDFLARE_ACCOUNT_ID">
+          <Row
+            label="Account"
+            env={ui.managedProfile ? "" : "CLOUDFLARE_ACCOUNT_ID"}
+          >
             <code>{s.accountId}</code>
           </Row>
-          <Row label="Tunnel" env="CLOUDFLARE_TUNNEL_ID">
+          <Row
+            label="Tunnel"
+            env={ui.managedProfile ? "" : "CLOUDFLARE_TUNNEL_ID"}
+          >
             <code>{s.tunnelId}</code>
           </Row>
           <Row label="DNS target" env="">
             <code>{s.tunnelTarget}</code>
           </Row>
-          <Row label="Zones" env="CLOUDFLARE_ZONE_IDS, DOMAIN_NAMES">
+          <Row
+            label="Zones"
+            env={ui.managedProfile ? "" : "CLOUDFLARE_ZONE_IDS, DOMAIN_NAMES"}
+          >
             {s.zones.map((z) => (
               <div key={z.id}>
                 <code>{z.domain || "all hostnames"}</code>{" "}
