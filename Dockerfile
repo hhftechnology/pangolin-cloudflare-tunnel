@@ -18,7 +18,7 @@ ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod ./
 RUN go mod download && go mod verify
-COPY main.go tunnel_profiles.go ./
+COPY main.go tunnel_profiles.go traffic_runtime.go ./
 COPY internal/ internal/
 COPY --from=ui /src/internal/webui/public/ internal/webui/public/
 ARG TARGETOS=linux

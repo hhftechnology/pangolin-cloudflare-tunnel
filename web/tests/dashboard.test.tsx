@@ -862,3 +862,50 @@ it("lets a profile-only installation recover from a catalogue error without unsc
   ).toBeDefined();
   expect(calls.filter((c) => c.path === "/state")).toHaveLength(0);
 });
+
+it("accepts a write-only Analytics Read token while a profile is active", async () => {
+  history.replaceState(null, "", "/#Settings");
+  const profile = {
+    ...environmentProfile,
+    id: "analytics-profile",
+    label: "Analytics profile",
+    active: true,
+    legacy: false,
+    hasAnalyticsToken: true,
+  };
+  const { writes } = setup({
+    respond: (c) =>
+      c.path === "/profiles"
+        ? Response.json({ enabled: true, profiles: [profile] })
+        : undefined,
+  });
+  const user = userEvent.setup();
+  const card = await screen.findByRole("article");
+  expect(within(card).getByText("Analytics token (read-only)")).toBeDefined();
+  await user.click(within(card).getByRole("button", { name: "Edit" }));
+  const dialog = await screen.findByRole("dialog");
+  const field = within(dialog).getByLabelText("Analytics token (read-only)");
+  expect(field.getAttribute("type")).toBe("password");
+  expect(field.getAttribute("value")).toBeNull();
+  expect(
+    within(dialog).queryByLabelText("Replacement tunnel/DNS API token"),
+  ).toBeNull();
+  // Deliberately synthetic credential; this never leaves the browser fixture.
+  const token = "example-analytics-replacement";
+  await user.type(field, token);
+  await user.click(
+    within(dialog).getByRole("button", { name: "Save changes" }),
+  );
+  await waitFor(() =>
+    expect(writes()).toEqual([
+      expect.objectContaining({
+        path: "/profiles/analytics-profile",
+        method: "PUT",
+        body: { label: "Analytics profile", analyticsToken: token },
+      }),
+    ]),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(document.body.textContent).not.toContain(token);
+  expect(JSON.stringify(localStorage)).not.toContain(token);
+});

@@ -318,7 +318,7 @@ func (e *Engine) ApplyAccess(ctx context.Context, expected store.AccessEnrollmen
 		live.Published = true
 		s.Access[live.Hostname] = live
 		if !slices.Contains(s.Managed, live.Hostname) {
-			s.Managed = append(s.Managed, live.Hostname)
+			s.TrackManaged(append(s.Managed, live.Hostname), e.now())
 		}
 		return nil
 	})

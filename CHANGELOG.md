@@ -4,6 +4,8 @@
 
 ### Added
 
+- An opt-in [Traffic tab](docs/traffic.md) for read-only Cloudflare edge analytics by tunnel, domain, and hostname.
+
 - A web dashboard, off unless `DASHBOARD_PASSWORD` is set: tunnel health, every hostname with its state and DNS record, a badge for hostnames behind Pangolin's auth check, sync history, preview, pause and resume, and a read-only view of the settings.
 - Turn a hostname off, skip its origin certificate check or use HTTP/2 for it, without touching Pangolin.
 - Publish hostnames that aren't behind Pangolin, such as a NAS.

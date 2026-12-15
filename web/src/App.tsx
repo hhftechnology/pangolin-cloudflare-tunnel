@@ -9,6 +9,7 @@ import {
 import {
   Activity as ActivityIcon,
   Boxes,
+  ChartNoAxesCombined,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -48,6 +49,7 @@ import { Toast } from "../yads/components/Toast";
 import { focusRing } from "../yads/lib/focus";
 import { Overview, ProjectLinks } from "./Overview";
 import { Services } from "./Services";
+import { Traffic } from "./Traffic";
 import { Activity } from "./Activity";
 import { Settings } from "./Settings";
 import { ManagerUpdate, useUpdates } from "./UpdateNotice";
@@ -144,6 +146,7 @@ export function SignIn({ done }: { done: (s: Session) => void }) {
 const tabs = {
   Dashboard: LayoutDashboard,
   Services: Boxes,
+  Traffic: ChartNoAxesCombined,
   Activity: ActivityIcon,
   Settings: SettingsIcon,
 };
@@ -182,8 +185,11 @@ const REQUEST_LIMIT = 15000;
 const timedOut = new Error("timed out");
 
 function initialPage(): Page {
-  const hash = location.hash.slice(1);
-  return Object.hasOwn(tabs, hash) ? (hash as Page) : "Dashboard";
+  const name =
+    location.hash.slice(1) ||
+    new URLSearchParams(location.search).get("view") ||
+    "";
+  return Object.hasOwn(tabs, name) ? (name as Page) : "Dashboard";
 }
 
 function ProfileDashboard({
@@ -294,6 +300,7 @@ function Dashboard({
   const [state, setState] = useState<State>();
   const updates = useUpdates(api);
   const [page, setPage] = useState<Page>(initialPage);
+  const isTraffic = page === "Traffic";
   const [collapsed, setCollapsed] = useState(false);
   const [modal, setModal] = useState<Modal>();
   const modalId = useRef(0);
@@ -305,9 +312,13 @@ function Dashboard({
   const inflight = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
-    const onHashChange = () => setPage(initialPage());
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    const navigate = () => setPage(initialPage());
+    window.addEventListener("hashchange", navigate);
+    window.addEventListener("popstate", navigate);
+    return () => {
+      window.removeEventListener("hashchange", navigate);
+      window.removeEventListener("popstate", navigate);
+    };
   }, []);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -340,13 +351,13 @@ function Dashboard({
   // Poll again a few seconds after the last answer, never on a fixed beat,
   // so a slow service is never sent a second request while one is waiting.
   useEffect(() => {
-    if (modal || !profileId) return;
+    if (modal || !profileId || isTraffic) return;
     const stop = startPolling(refresh, POLL_INTERVAL);
     return () => {
       stop();
       inflight.current?.abort();
     };
-  }, [refresh, modal, profileId]);
+  }, [refresh, modal, profileId, isTraffic]);
 
   const close = () => setModal(undefined);
   const closeModal = (id: number) =>
@@ -416,6 +427,16 @@ function Dashboard({
   return (
     <>
       <div className={collapsed ? "shell collapsed" : "shell"}>
+        <a
+          href={"#" + page}
+          className={["dashboard-skip", ...focusRing].join(" ")}
+          onClick={(event) => {
+            event.preventDefault();
+            document.getElementById(page)?.focus();
+          }}
+        >
+          Skip to content
+        </a>
         <aside>
           <div className="bar rail-head">
             <Brand />
@@ -435,7 +456,26 @@ function Dashboard({
                 <a
                   key={name}
                   className={focusRing.join(" ")}
-                  href={"#" + name}
+                  href={"?view=" + name + "#" + name}
+                  onClick={(event) => {
+                    if (
+                      event.button !== 0 ||
+                      event.altKey ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey
+                    )
+                      return;
+                    event.preventDefault();
+                    if (page !== name || location.hash !== "#" + name) {
+                      window.history.pushState(
+                        null,
+                        "",
+                        event.currentTarget.href,
+                      );
+                      setPage(name);
+                    }
+                  }}
                   aria-label={name}
                   title={name}
                   aria-current={page === name ? "page" : undefined}
@@ -466,63 +506,69 @@ function Dashboard({
           <header className="bar">
             <div className="line">
               <Heading level={1}>{page}</Heading>
-              {profiles && profileId && !canWrite && (
+              {!isTraffic && profiles && profileId && !canWrite && (
                 <StatusBadge tone="wait">Inactive profile</StatusBadge>
               )}
-              {paused && canWrite && (
+              {!isTraffic && paused && canWrite && (
                 <StatusBadge tone="wait">Syncing paused</StatusBadge>
               )}
             </div>
             <div className="line tight tools">
-              {profiles &&
-                profileId &&
-                (profiles.enabled || profiles.profiles.length > 1) && (
-                  <ProfilePicker
-                    profiles={profiles.profiles}
-                    selected={profileId}
-                    disabled={busy || !!modal}
-                    onSelect={onSelectProfile}
+              {!isTraffic && (
+                <>
+                  {profiles &&
+                    profileId &&
+                    (profiles.enabled || profiles.profiles.length > 1) && (
+                      <ProfilePicker
+                        profiles={profiles.profiles}
+                        selected={profileId}
+                        disabled={busy || !!modal}
+                        onSelect={onSelectProfile}
+                      />
+                    )}
+                  <Button
+                    appearance="ghost"
+                    aria-label="Refresh"
+                    startIcon={RefreshCw}
+                    onClick={() =>
+                      void (profileId ? refresh() : reloadProfiles())
+                    }
                   />
-                )}
-              <Button
-                appearance="ghost"
-                aria-label="Refresh"
-                startIcon={RefreshCw}
-                onClick={() => void (profileId ? refresh() : reloadProfiles())}
-              />
-              <Button
-                appearance="secondary"
-                startIcon={paused ? Play : Pause}
-                disabled={busy || !state || !canWrite}
-                onClick={() =>
-                  act(async () => {
-                    await api.pause(!paused);
-                    return paused
-                      ? "Syncing resumed."
-                      : "Syncing paused. Cloudflare stays as it is until you resume.";
-                  })
-                }
-              >
-                {paused ? "Resume" : "Pause"}
-              </Button>
-              <Button
-                startIcon={RefreshCw}
-                disabled={busy || paused || !state || !canWrite}
-                onClick={() =>
-                  act(async () => {
-                    const run = await api.sync();
-                    return run.result === "unchanged"
-                      ? "Everything is already in sync."
-                      : run.result === "success"
-                        ? "Sync finished."
-                        : run.result === "dry-run"
-                          ? "Dry run finished. Nothing was changed. See Activity."
-                          : "Sync finished with errors. See Activity.";
-                  })
-                }
-              >
-                {busy ? "Syncing…" : "Sync now"}
-              </Button>
+                  <Button
+                    appearance="secondary"
+                    startIcon={paused ? Play : Pause}
+                    disabled={busy || !state || !canWrite}
+                    onClick={() =>
+                      act(async () => {
+                        await api.pause(!paused);
+                        return paused
+                          ? "Syncing resumed."
+                          : "Syncing paused. Cloudflare stays as it is until you resume.";
+                      })
+                    }
+                  >
+                    {paused ? "Resume" : "Pause"}
+                  </Button>
+                  <Button
+                    startIcon={RefreshCw}
+                    disabled={busy || paused || !state || !canWrite}
+                    onClick={() =>
+                      act(async () => {
+                        const run = await api.sync();
+                        return run.result === "unchanged"
+                          ? "Everything is already in sync."
+                          : run.result === "success"
+                            ? "Sync finished."
+                            : run.result === "dry-run"
+                              ? "Dry run finished. Nothing was changed. See Activity."
+                              : "Sync finished with errors. See Activity.";
+                      })
+                    }
+                  >
+                    {busy ? "Syncing…" : "Sync now"}
+                  </Button>
+                </>
+              )}
               {session.authMode === "password" && (
                 <Button
                   appearance="ghost"
@@ -534,7 +580,7 @@ function Dashboard({
               )}
             </div>
           </header>
-          <main className="stack">
+          <main id={page} className="stack" tabIndex={-1}>
             {error && (page !== "Dashboard" || !ui) && (
               <Banner
                 type="danger"
@@ -554,6 +600,7 @@ function Dashboard({
             )}
             {profileId &&
               !canWrite &&
+              !isTraffic &&
               page !== "Settings" &&
               (page !== "Dashboard" || !ui) && (
                 <Banner
@@ -561,14 +608,16 @@ function Dashboard({
                   title="This profile is inactive. Preview changes in Activity, then activate it from Settings when ready."
                 />
               )}
-            {!profileId && profiles && page !== "Settings" && (
+            {!profileId && profiles && !isTraffic && page !== "Settings" && (
               <Banner
                 type="info"
                 title="No tunnel profile is configured."
                 action={<Link href="#Settings">Open tunnel settings</Link>}
               />
             )}
-            {ui ? (
+            {isTraffic ? (
+              <Traffic api={managementApi} />
+            ) : ui ? (
               <Page page={page} ui={ui} />
             ) : (
               !error && (!profiles || !!profileId) && <LoadingPanel />

@@ -770,8 +770,10 @@ func ingressApplied(ops []store.Operation) bool {
 // remember saves the hostnames this service put on the tunnel, so a later
 // sync can tell them from routes added outside it.
 func (e *Engine) remember(managed []string) error {
-	if !slices.Equal(e.store.Snapshot().Managed, managed) {
-		if err := e.store.Update(func(s *store.State) error { s.Managed = managed; return nil }); err != nil {
+	st := e.store.Snapshot()
+	untracked := slices.ContainsFunc(managed, func(host string) bool { return st.ManagedSince[host].IsZero() })
+	if !slices.Equal(st.Managed, managed) || untracked {
+		if err := e.store.Update(func(s *store.State) error { s.TrackManaged(managed, e.now()); return nil }); err != nil {
 			e.mu.Lock()
 			e.managedPending = &managed
 			e.mu.Unlock()

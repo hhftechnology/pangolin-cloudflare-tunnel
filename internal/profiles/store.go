@@ -40,15 +40,16 @@ type Zone struct {
 // Profile is the full private value, including write-only UI credentials.
 // The HTTP layer must use a separate redacted response type.
 type Profile struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	AccountID   string `json:"accountId"`
-	TunnelID    string `json:"tunnelId"`
-	Zones       []Zone `json:"zones"`
-	Token       string `json:"token"`
-	AccessTeam  string `json:"accessTeam,omitempty"`
-	AccessToken string `json:"accessToken,omitempty"`
-	Active      bool   `json:"active"`
+	ID             string `json:"id"`
+	Label          string `json:"label"`
+	AccountID      string `json:"accountId"`
+	TunnelID       string `json:"tunnelId"`
+	Zones          []Zone `json:"zones"`
+	Token          string `json:"token"`
+	AccessTeam     string `json:"accessTeam,omitempty"`
+	AccessToken    string `json:"accessToken,omitempty"`
+	AnalyticsToken string `json:"analyticsToken,omitempty"`
+	Active         bool   `json:"active"`
 }
 
 type envelope struct {
@@ -261,7 +262,8 @@ func (s *Store) Create(p Profile, legacy *Profile) (Profile, error) {
 }
 
 // Update permits changing labels and activation state, and replacing
-// credentials while inactive. Tunnel identity and zones never change.
+// routing credentials while inactive. The Analytics Read token is independent.
+// Tunnel identity and zones never change.
 func (s *Store) Update(id string, edit func(*Profile) error) (Profile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

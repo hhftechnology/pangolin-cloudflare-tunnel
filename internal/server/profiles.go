@@ -13,30 +13,32 @@ import (
 
 // ProfileView is the only serializable form returned to the dashboard.
 type ProfileView struct {
-	ID             string          `json:"id"`
-	Label          string          `json:"label"`
-	AccountID      string          `json:"accountId"`
-	TunnelID       string          `json:"tunnelId"`
-	Zones          []profiles.Zone `json:"zones"`
-	AccessTeam     string          `json:"accessTeam,omitempty"`
-	HasToken       bool            `json:"hasToken"`
-	HasAccessToken bool            `json:"hasAccessToken"`
-	Active         bool            `json:"active"`
-	Legacy         bool            `json:"legacy,omitempty"`
+	ID                string          `json:"id"`
+	Label             string          `json:"label"`
+	AccountID         string          `json:"accountId"`
+	TunnelID          string          `json:"tunnelId"`
+	Zones             []profiles.Zone `json:"zones"`
+	AccessTeam        string          `json:"accessTeam,omitempty"`
+	HasToken          bool            `json:"hasToken"`
+	HasAccessToken    bool            `json:"hasAccessToken"`
+	HasAnalyticsToken bool            `json:"hasAnalyticsToken"`
+	Active            bool            `json:"active"`
+	Legacy            bool            `json:"legacy,omitempty"`
 }
 
 func ProfileInfo(p profiles.Profile) ProfileView {
 	return ProfileView{ID: p.ID, Label: p.Label, AccountID: p.AccountID, TunnelID: p.TunnelID,
-		Zones: p.Zones, AccessTeam: p.AccessTeam, HasToken: p.Token != "", HasAccessToken: p.AccessToken != "", Active: p.Active}
+		Zones: p.Zones, AccessTeam: p.AccessTeam, HasToken: p.Token != "", HasAccessToken: p.AccessToken != "", HasAnalyticsToken: p.AnalyticsToken != "", Active: p.Active}
 }
 
 // ProfileEdit never allows a credential to be read back. A blank token keeps
 // the existing value. Replacing Access requires both a team and a token.
 type ProfileEdit struct {
-	Label       string `json:"label"`
-	Token       string `json:"token"`
-	AccessTeam  string `json:"accessTeam"`
-	AccessToken string `json:"accessToken"`
+	Label          string `json:"label"`
+	Token          string `json:"token"`
+	AccessTeam     string `json:"accessTeam"`
+	AccessToken    string `json:"accessToken"`
+	AnalyticsToken string `json:"analyticsToken"`
 }
 
 type ProfileScope struct {
@@ -68,7 +70,7 @@ func (s *Server) listProfiles(w http.ResponseWriter, _ *http.Request) {
 		}
 		rows = append(rows, ProfileView{ID: "default", Label: "Environment tunnel", AccountID: s.opt.Config.CloudflareAccountID,
 			TunnelID: s.opt.Config.CloudflareTunnelID, Zones: zones, HasToken: s.opt.Config.CloudflareToken != "",
-			AccessTeam: s.opt.Config.AccessTeam, HasAccessToken: s.opt.Config.AccessToken != "", Active: true, Legacy: true})
+			AccessTeam: s.opt.Config.AccessTeam, HasAccessToken: s.opt.Config.AccessToken != "", HasAnalyticsToken: s.opt.Config.AnalyticsToken != "", Active: true, Legacy: true})
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Enabled  bool          `json:"enabled"`
@@ -93,19 +95,20 @@ func (s *Server) createProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Label       string          `json:"label"`
-		AccountID   string          `json:"accountId"`
-		TunnelID    string          `json:"tunnelId"`
-		Zones       []profiles.Zone `json:"zones"`
-		Token       string          `json:"token"`
-		AccessTeam  string          `json:"accessTeam"`
-		AccessToken string          `json:"accessToken"`
+		Label          string          `json:"label"`
+		AccountID      string          `json:"accountId"`
+		TunnelID       string          `json:"tunnelId"`
+		Zones          []profiles.Zone `json:"zones"`
+		Token          string          `json:"token"`
+		AccessTeam     string          `json:"accessTeam"`
+		AccessToken    string          `json:"accessToken"`
+		AnalyticsToken string          `json:"analyticsToken"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
 	row, err := s.opt.Profiles.Create(profiles.Profile{Label: in.Label, AccountID: in.AccountID, TunnelID: in.TunnelID,
-		Zones: in.Zones, Token: in.Token, AccessTeam: in.AccessTeam, AccessToken: in.AccessToken})
+		Zones: in.Zones, Token: in.Token, AccessTeam: in.AccessTeam, AccessToken: in.AccessToken, AnalyticsToken: in.AnalyticsToken})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

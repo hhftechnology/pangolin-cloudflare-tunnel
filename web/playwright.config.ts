@@ -50,7 +50,7 @@ export default defineConfig({
     ? "**/screenshots.e2e.ts"
     : process.env.WALKTHROUGH
       ? "**/walkthrough.e2e.ts"
-      : "**/dashboard.e2e.ts",
+      : ["**/dashboard.e2e.ts", "**/traffic.e2e.ts"],
   outputDir: process.env.PCT_OUTPUT_DIR ?? "test-results",
   workers: 1,
   fullyParallel: false,

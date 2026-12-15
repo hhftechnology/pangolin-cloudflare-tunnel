@@ -55,6 +55,7 @@ jobs:
           go test -run='^$' -fuzz='^FuzzParsePangolinConfig$' -fuzztime=30s ./internal/traefik
           go test -run='^$' -fuzz='^FuzzDecodeEnvelope$' -fuzztime=30s ./internal/cloudflare
           go test -run='^$' -fuzz='^FuzzArrange$' -fuzztime=30s ./internal/reconcile
+          go test -run='^$' -fuzz='^FuzzDecodeTrafficGraphQL$' -fuzztime=15s ./internal/traffic
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-coverage
