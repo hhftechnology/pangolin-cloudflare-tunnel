@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   LayoutDashboard,
   Pencil,
@@ -6,10 +6,12 @@ import {
   RotateCcw,
   Route,
   Search,
+  Shield,
   Trash2,
 } from "lucide-react";
 import type { Host, Rule, RuleInput } from "./api";
 import type { Ui } from "./App";
+
 import {
   dnsLabel,
   filterHosts,
@@ -29,6 +31,19 @@ import {
   Switch,
   TextField,
 } from "./ui";
+
+const AccessEditor = lazy(() =>
+  import("./AccessEditor").then((module) => ({ default: module.AccessEditor })),
+);
+
+function openAccessEditor(ui: Ui, pending?: Host) {
+  ui.show(
+    pending ? "Resume protected hostname" : "Protect a new hostname",
+    <Suspense fallback={<p role="status">Loading Access setup…</p>}>
+      <AccessEditor ui={ui} pending={pending} />
+    </Suspense>,
+  );
+}
 
 const filters: [Filter, string][] = [
   ["all", "All"],
@@ -77,6 +92,15 @@ export function Services({ ui }: { ui: Ui }) {
               />
             </InputGroup>
           </div>
+          {ui.state.settings.accessSetup && (
+            <Button
+              startIcon={Shield}
+              appearance="secondary"
+              onClick={() => openAccessEditor(ui)}
+            >
+              Add protected hostname
+            </Button>
+          )}
           <Button startIcon={Plus} onClick={addRule}>
             Add hostname
           </Button>
@@ -164,6 +188,13 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
               Pangolin dashboard
             </Badge>
           )}
+          {h.accessManaged && (
+            <Badge color="neutral" startIcon={Shield}>
+              {h.accessVerified
+                ? "Cloudflare Access configured"
+                : "Cloudflare Access pending"}
+            </Badge>
+          )}
           {h.override && <Badge color="amber">Customized</Badge>}
         </div>
       </div>
@@ -181,6 +212,16 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
         {h.reason && <span className="subtle small">{h.reason}</span>}
       </div>
       <div className="line tight row-actions">
+        {h.accessManaged &&
+          !h.accessVerified &&
+          ui.state.settings.accessSetup && (
+            <Button
+              appearance="secondary"
+              onClick={() => openAccessEditor(ui, h)}
+            >
+              Resume
+            </Button>
+          )}
         {rule ? (
           <>
             <Button

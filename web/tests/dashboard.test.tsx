@@ -622,3 +622,76 @@ it("keeps an in-memory theme when site storage is blocked", async () => {
     write.mockRestore();
   }
 });
+
+it("reviews Access before applying a new hostname and reuses an existing policy", async () => {
+  history.replaceState(null, "", "/#Services");
+  const state = fixture();
+  state.settings.accessSetup = true;
+  const { writes } = setup({
+    state,
+    respond(c) {
+      if (c.path === "/access/policies")
+        return Response.json([{ id: "staff-policy", name: "Staff only" }]);
+      if (c.path === "/access/preview")
+        return Response.json({
+          id: "preview-1",
+          hostname: "private.example.com",
+          service: "http://fixture:8080",
+          policy: "Staff only",
+          expires: "2026-12-15T03:00:00Z",
+        });
+      if (c.path === "/access/apply")
+        return Response.json({
+          hostname: "private.example.com",
+          status: "access_and_publication_verified",
+        });
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Add protected hostname" }),
+  );
+  await user.type(
+    await screen.findByLabelText("New hostname"),
+    "private.example.com",
+  );
+  await user.type(
+    screen.getByLabelText("HTTP(S) origin"),
+    "http://fixture:8080",
+  );
+  await user.click(
+    screen.getByRole("combobox", { name: "Reusable Allow policy" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "Staff only" }));
+  expect(writes()).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Preview protection" }));
+  expect(
+    await screen.findByRole("button", {
+      name: "Create Access app and publish",
+    }),
+  ).toBeDefined();
+  expect(writes().map(({ path }) => path)).toEqual(["/access/preview"]);
+  await user.click(
+    screen.getByRole("button", { name: "Create Access app and publish" }),
+  );
+  await waitFor(() => {
+    expect(
+      writes().map(({ path, body, csrf }) => ({ path, body, csrf })),
+    ).toEqual([
+      {
+        path: "/access/preview",
+        body: {
+          hostname: "private.example.com",
+          service: "http://fixture:8080",
+          policyId: "staff-policy",
+        },
+        csrf: "csrf-test",
+      },
+      {
+        path: "/access/apply",
+        body: { reviewId: "preview-1", confirm: true },
+        csrf: "csrf-test",
+      },
+    ]);
+  });
+});

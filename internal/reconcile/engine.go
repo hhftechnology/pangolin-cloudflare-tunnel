@@ -66,12 +66,13 @@ type Status struct {
 
 // Engine polls the router source and keeps Cloudflare in step.
 type Engine struct {
-	cfg   *config.Config
-	src   RouterSource
-	cf    Provider
-	store *store.Store
-	log   *slog.Logger
-	now   func() time.Time
+	cfg    *config.Config
+	src    RouterSource
+	cf     Provider
+	access AccessProvider
+	store  *store.Store
+	log    *slog.Logger
+	now    func() time.Time
 
 	trigger chan string
 	syncMu  sync.Mutex // one reconcile at a time
@@ -346,11 +347,22 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	if err := checkIngress(current); err != nil {
 		return Plan{}, err
 	}
+	if err := e.verifyAccessPlan(ctx, st, current); err != nil {
+		return Plan{}, err
+	}
 	ingress, err = mergeManagedIngress(e.cfg, ingress, current, st.Managed)
 	if err != nil {
 		return Plan{}, err
 	}
 	others := OtherRules(e.cfg, current, st.Managed)
+	for _, r := range current {
+		a, ok := st.Access[r.Hostname]
+		if ok && a.Ready() && !a.Published && matchesAccessOrigin(r, a) {
+			if !slices.ContainsFunc(others, func(x cloudflare.IngressRule) bool { return x.Hostname == r.Hostname && x.Path == "" }) {
+				others = append(others, r)
+			}
+		}
+	}
 	var held []cloudflare.IngressRule
 	var warnings []string
 	if len(bad) > 0 {
@@ -373,6 +385,9 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	}
 	p.IngressChanged, p.IngressAdded, p.IngressRemoved = DiffIngress(current, p.Ingress)
 	dnsKept := slices.Concat(p.IngressKept, p.IngressHeld)
+	for name := range st.Access {
+		dnsKept = append(dnsKept, name) // do not delete DNS for a held Access enrollment
+	}
 	if customCatchAll(current) {
 		dnsKept = append(dnsKept, "")
 	}
@@ -775,6 +790,15 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 		if ingressErr != nil {
 			ops = append(ops, store.Operation{Kind: "ingress", Action: "verify", Target: "tunnel ingress",
 				Result: "failed", Error: ingressErr.Error()})
+		}
+	}
+	// A successful PUT is not proof Cloudflare retained the JWT gate.
+	if ingressErr == nil && p.IngressChanged && slices.ContainsFunc(p.Hosts, func(h Host) bool { return h.AccessManaged && h.Status == StatusPublished }) {
+		latest, err := cf.Ingress(ctx)
+		if err != nil || !cloudflare.SameIngress(latest, p.Ingress) {
+			ingressErr = errors.New("protected ingress could not be verified after applying; DNS was not changed")
+			ops[0].Result, ops[0].Error = "failed", ingressErr.Error()
+			ops = append(ops, store.Operation{Kind: "ingress", Action: "verify", Target: "tunnel ingress", Result: "failed", Error: ingressErr.Error()})
 		}
 	}
 	proxied := true

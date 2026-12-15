@@ -275,9 +275,17 @@ type OriginRequest struct {
 	HTTP2Origin      *bool  `json:"http2Origin,omitempty"`
 	// MatchSNIToHost sends the visitor's hostname as SNI, for wildcard routes
 	// where no single hostname fits.
-	MatchSNIToHost bool `json:"matchSNItoHost,omitempty"`
+	MatchSNIToHost bool            `json:"matchSNItoHost,omitempty"`
+	Access         json.RawMessage `json:"access,omitempty"`
 
 	extra map[string]json.RawMessage
+}
+
+// AccessOrigin is the exact Cloudflare Tunnel JWT constraint for a protected route.
+type AccessOrigin struct {
+	Required bool     `json:"required"`
+	TeamName string   `json:"teamName"`
+	AUDTag   []string `json:"audTag"`
 }
 
 // Same reports whether two origin settings are equal, unnamed fields included.
@@ -319,7 +327,7 @@ func (o *OriginRequest) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &f); err != nil {
 		return err
 	}
-	extra, err := unknownFields(b, "httpHostHeader", "originServerName", "noTLSVerify", "http2Origin", "matchSNItoHost")
+	extra, err := unknownFields(b, "httpHostHeader", "originServerName", "noTLSVerify", "http2Origin", "matchSNItoHost", "access")
 	if err != nil {
 		return err
 	}

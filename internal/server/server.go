@@ -53,9 +53,10 @@ const (
 
 // Server is an http.Handler.
 type Server struct {
-	opt  Options
-	auth *auth
-	mux  *http.ServeMux
+	opt           Options
+	auth          *auth
+	mux           *http.ServeMux
+	accessReviews accessReviews
 }
 
 // New builds the handler. When the dashboard is disabled only /healthz is served.
@@ -82,6 +83,9 @@ func New(opt Options) *Server {
 	s.mux.Handle("PUT /api/hosts/{hostname}", s.private(s.putHost))
 	s.mux.Handle("DELETE /api/hosts/{hostname}", s.private(s.deleteHost))
 	s.mux.Handle("POST /api/rules", s.private(s.createRule))
+	s.mux.Handle("GET /api/access/policies", s.private(s.accessPolicies))
+	s.mux.Handle("POST /api/access/preview", s.private(s.accessPreview))
+	s.mux.Handle("POST /api/access/apply", s.private(s.accessApply))
 	s.mux.Handle("PUT /api/rules/{id}", s.private(s.updateRule))
 	s.mux.Handle("DELETE /api/rules/{id}", s.private(s.deleteRule))
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -230,6 +234,7 @@ type Settings struct {
 	MaxRemovePercent  int           `json:"maxRemovePercent"`
 	Persistent        bool          `json:"persistent"`
 	AuthMode          string        `json:"authMode"`
+	AccessSetup       bool          `json:"accessSetup"`
 	Version           string        `json:"version"`
 	Warnings          []string      `json:"warnings"`
 }
@@ -252,7 +257,7 @@ func (s *Server) settings() Settings {
 		PollSeconds: c.PollInterval.Seconds(), ResyncSeconds: c.ResyncInterval.Seconds(),
 		IgnorePatterns: patterns, DNSCleanup: c.EnableDNSCleanup, DNSOverwrite: c.DNSOverwrite,
 		DryRun: c.DryRun, MaxRemovePercent: c.MaxRemovePercent,
-		Persistent: s.opt.Store.Persistent(), AuthMode: c.Dashboard.Auth, Version: s.opt.Version,
+		Persistent: s.opt.Store.Persistent(), AuthMode: c.Dashboard.Auth, Version: s.opt.Version, AccessSetup: s.accessEngine() != nil,
 		Warnings: append([]string{}, c.Warnings...),
 	}
 }
@@ -411,7 +416,7 @@ func (s *Server) createRule(w http.ResponseWriter, r *http.Request) {
 	rule := store.Rule{ID: store.NewID(), Hostname: in.Hostname, Service: in.Service, NoTLSVerify: in.NoTLSVerify,
 		HTTP2Origin: in.HTTP2Origin, Disabled: in.Disabled, CreatedAt: s.opt.Now().UTC()}
 	if !s.update(w, func(st *store.State) error {
-		if slices.ContainsFunc(st.Rules, func(x store.Rule) bool { return x.Hostname == rule.Hostname }) {
+		if reservedByAccess(st, rule.Hostname) || slices.ContainsFunc(st.Rules, func(x store.Rule) bool { return x.Hostname == rule.Hostname }) {
 			return errConflict
 		}
 		if len(st.Rules) >= 500 {
@@ -447,7 +452,7 @@ func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
 		if i < 0 {
 			return errNotFound
 		}
-		if slices.ContainsFunc(st.Rules, func(x store.Rule) bool { return x.ID != id && x.Hostname == in.Hostname }) {
+		if reservedByAccess(st, in.Hostname) || slices.ContainsFunc(st.Rules, func(x store.Rule) bool { return x.ID != id && x.Hostname == in.Hostname }) {
 			return errConflict
 		}
 		r := &st.Rules[i]

@@ -45,6 +45,25 @@ type Rule struct {
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
+// AccessEnrollment reserves a new hostname before creating any provider resource.
+type AccessEnrollment struct {
+	Hostname     string `json:"hostname"`
+	Service      string `json:"service"`
+	PolicyID     string `json:"policyId"`
+	PolicyDigest string `json:"policyDigest"`
+	Marker       string `json:"marker"`
+	Team         string `json:"team"`
+	ZoneID       string `json:"zoneId"`
+	TunnelID     string `json:"tunnelId"`
+	AccountID    string `json:"accountId"`
+	Attempted    bool   `json:"attempted"`
+	Published    bool   `json:"published"`
+	AppID        string `json:"appId,omitempty"`
+	Audience     string `json:"audience,omitempty"`
+}
+
+func (a AccessEnrollment) Ready() bool { return a.AppID != "" && a.Audience != "" }
+
 // Operation is one change made during a sync run.
 type Operation struct {
 	Kind   string `json:"kind"`   // ingress or dns
@@ -69,10 +88,11 @@ type Run struct {
 
 // State is everything the store persists.
 type State struct {
-	Version   int                     `json:"version"`
-	Paused    bool                    `json:"paused"`
-	Overrides map[string]HostOverride `json:"overrides"`
-	Rules     []Rule                  `json:"rules"`
+	Version   int                         `json:"version"`
+	Paused    bool                        `json:"paused"`
+	Overrides map[string]HostOverride     `json:"overrides"`
+	Rules     []Rule                      `json:"rules"`
+	Access    map[string]AccessEnrollment `json:"access,omitempty"`
 	// Managed lists the hostnames the last successful sync put on the
 	// tunnel. A route for any other hostname that does not point at
 	// Traefik was added outside this service and is left alone.
@@ -111,8 +131,20 @@ func Open(dir string) (*Store, []string, error) {
 		if err := json.Unmarshal(b, &st); err != nil {
 			return nil, nil, fmt.Errorf("read state: invalid JSON; restore the state file before restarting: %w", err)
 		}
-		if st.Version != 1 {
+		if st.Version != 1 && st.Version != 2 {
 			return nil, nil, fmt.Errorf("read state: unsupported version %d; restore a compatible state file before restarting", st.Version)
+		}
+		if st.Version == 2 && len(st.Access) == 0 {
+			return nil, nil, errors.New("read state: missing Access safety journal; restore the state file before restarting")
+		}
+		for name, access := range st.Access {
+			if name == "" || name != access.Hostname || access.Marker == "" || access.Service == "" ||
+				access.PolicyID == "" || access.PolicyDigest == "" || access.Team == "" || access.ZoneID == "" ||
+				access.TunnelID == "" || access.AccountID == "" ||
+				(access.AppID == "") != (access.Audience == "") ||
+				(access.Published && (!access.Ready() || !access.Attempted)) {
+				return nil, nil, errors.New("read state: incomplete Access safety journal; restore the state file before restarting")
+			}
 		}
 		s.state = normalize(st)
 	}
@@ -139,7 +171,14 @@ func empty() State {
 }
 
 func normalize(st State) State {
-	st.Version = 1
+	if len(st.Access) != 0 {
+		st.Version = 2 // older builds must refuse to start with protected hostnames
+	} else {
+		st.Version = 1
+	}
+	if st.Access == nil {
+		st.Access = map[string]AccessEnrollment{}
+	}
 	if st.Overrides == nil {
 		st.Overrides = map[string]HostOverride{}
 	}

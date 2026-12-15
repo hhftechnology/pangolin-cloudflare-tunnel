@@ -32,6 +32,8 @@ type Config struct {
 	CloudflareAccountID string
 	CloudflareTunnelID  string
 	CloudflareAPIBase   string
+	AccessToken         string
+	AccessTeam          string
 	Zones               []Zone
 
 	TraefikAPIEndpoint     string
@@ -95,6 +97,13 @@ func Load() (*Config, error) {
 	return LoadFrom(Source{Lookup: os.LookupEnv, ReadFile: os.ReadFile})
 }
 
+var accessTeamPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func (c Config) AccessEnabled() bool {
+	return c.AccessToken != "" && accessTeamPattern.MatchString(c.AccessTeam) &&
+		c.CloudflareAPIBase == DefaultCloudflareAPI && c.Dashboard.Auth == AuthPassword && c.Dashboard.Password != ""
+}
+
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // LoadFrom reads and validates the configuration from src.
@@ -102,6 +111,8 @@ func LoadFrom(src Source) (*Config, error) {
 	l := loader{src: src}
 	cfg := &Config{
 		CloudflareToken:        l.secret("CLOUDFLARE_API_TOKEN"),
+		AccessToken:            l.secret("CLOUDFLARE_ACCESS_API_TOKEN"),
+		AccessTeam:             l.str("CLOUDFLARE_ACCESS_TEAM"),
 		CloudflareAccountID:    l.str("CLOUDFLARE_ACCOUNT_ID"),
 		CloudflareTunnelID:     l.str("CLOUDFLARE_TUNNEL_ID"),
 		CloudflareAPIBase:      strings.TrimRight(l.strDefault("CLOUDFLARE_API_BASE_URL", DefaultCloudflareAPI), "/"),
@@ -344,6 +355,14 @@ func (c *Config) Validate() error {
 		}
 		if err := checkURL(raw); err != nil {
 			return fmt.Errorf("%s %w", name, err)
+		}
+	}
+	if c.AccessToken != "" || c.AccessTeam != "" {
+		if !c.AccessEnabled() {
+			return errors.New("Cloudflare Access needs the official Cloudflare API, separate Access token, team slug, and password-protected dashboard")
+		}
+		if c.AccessToken == c.CloudflareToken {
+			return errors.New("Cloudflare Access must use a separate API token")
 		}
 	}
 	if c.Dashboard.Auth != AuthPassword && c.Dashboard.Auth != AuthNone {
