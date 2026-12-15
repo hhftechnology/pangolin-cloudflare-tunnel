@@ -548,7 +548,7 @@ func domainStatus(s Scope, z zoneData, ok bool, now time.Time, refresh time.Dura
 		}
 		return "stale", reason, z.cacheAvailable, true, &z.updated
 	default:
-		return "ok", "", z.cacheAvailable, true, &z.updated
+		return "ok", z.note, z.cacheAvailable, true, &z.updated
 	}
 }
 

@@ -277,7 +277,7 @@ export function Traffic({
                   {when(selected.updatedAt)}).
                 </Text>
               )}
-              {selected.reason && selected.state !== "ok" && (
+              {selected.reason && (
                 <Text color="subtle">{formatReason(selected)}</Text>
               )}
               {selected.state === "loading" && (

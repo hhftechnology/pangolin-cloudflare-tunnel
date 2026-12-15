@@ -408,7 +408,7 @@ func TestInvalidationRejectsInFlightSnapshot(t *testing.T) {
 func TestPlansStayInProviderLimits(t *testing.T) {
 	z := zoneWork{id: "zone", exact: []string{"a.test", "b.test", "c.test"}}
 	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
-	req, reason := planQueries(z, windows[0], now, Limits{MaxPageSize: 50, MaxDuration: 20 * time.Minute, Retention: 48 * time.Hour})
+	req, reason, _ := planQueries(z, windows[0], now, Limits{MaxPageSize: 50, MaxDuration: 20 * time.Minute, Retention: 48 * time.Hour})
 	if reason != "" || len(req) < 2 {
 		t.Fatalf("no planned split: %v %v", req, reason)
 	}
@@ -488,5 +488,29 @@ func BenchmarkScopeAndRollup4000Hosts(b *testing.B) {
 		if totals[0].requests != 250 {
 			b.Fatal("incomplete rollup")
 		}
+	}
+}
+
+// G8: a window that reaches past Cloudflare's retention is clipped to the
+// retention edge, with a note, instead of being dropped.
+func TestPlanClipsWindowToRetention(t *testing.T) {
+	z := zoneWork{id: "zone", exact: []string{"a.test"}}
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	limits := Limits{MaxPageSize: 50, MaxDuration: 24 * time.Hour, Retention: 3 * 24 * time.Hour}
+	req, reason, note := planQueries(z, windows[2], now, limits)
+	if reason != "" || len(req) == 0 {
+		t.Fatalf("7-day window with 3-day retention dropped: %q", reason)
+	}
+	edge := now.Add(-limits.Retention)
+	for _, s := range req {
+		if s.From.Before(edge) {
+			t.Fatalf("query starts before retention: %v < %v", s.From, edge)
+		}
+	}
+	if note == "" {
+		t.Error("clipped window has no note")
+	}
+	if _, reason, _ := planQueries(z, windows[2], now, Limits{MaxPageSize: 50, MaxDuration: time.Hour, Retention: time.Minute}); reason == "" {
+		t.Error("a window entirely past retention was not refused")
 	}
 }

@@ -3,6 +3,7 @@ package traffic
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ type zoneData struct {
 	reason         string
 	// retryAt is when a rate-limited zone may be read again; zero otherwise.
 	retryAt time.Time
+	note    string // why fresh data covers only part of the window
 }
 
 // reasonRateLimited is the reason a zone shows while its read tokens wait out
@@ -419,23 +421,31 @@ type zonePlan struct {
 	rows   []Row
 	cache  bool
 	reason string
+	note   string
 }
 
-func planQueries(z zoneWork, w windowSpec, now time.Time, limits Limits) ([]QuerySpec, string) {
+func planQueries(z zoneWork, w windowSpec, now time.Time, limits Limits) (specs []QuerySpec, reason, note string) {
 	from, to := w.bounds(now)
-	if from.Before(now.Add(-limits.Retention)) {
-		if !to.After(now.Add(-limits.Retention)) {
-			return nil, "Requested window exceeds Cloudflare analytics retention"
+	if edge := now.Add(-limits.Retention); from.Before(edge) {
+		// Clip a window that reaches past retention to the first whole
+		// bucket Cloudflare still has, and say so; drop it only when none
+		// of it is left.
+		clipped := edge.Truncate(w.bucket)
+		if clipped.Before(edge) {
+			clipped = clipped.Add(w.bucket)
 		}
-		// Report an incomplete window, not fabricated zeros.
-		return nil, "Requested window exceeds Cloudflare analytics retention"
+		if !to.After(clipped) {
+			return nil, "Requested window exceeds Cloudflare analytics retention", ""
+		}
+		from = clipped
+		note = "Cloudflare keeps analytics for this zone for " + retentionText(limits.Retention) + ", so totals cover only that part of the window"
 	}
 	if limits.MaxDuration < w.bucket {
-		return nil, "Cloudflare analytics window unavailable"
+		return nil, "Cloudflare analytics window unavailable", ""
 	}
 	all := append(append([]string(nil), z.exact...), z.wild...)
 	if len(all) == 0 {
-		return nil, ""
+		return nil, "", ""
 	}
 	capacity := min(limits.MaxPageSize, 4096)
 	// Exact hostnames may yield one point per bucket; wildcard cardinality is
@@ -448,7 +458,7 @@ func planQueries(z zoneWork, w windowSpec, now time.Time, limits Limits) ([]Quer
 		per := max(1, (capacity-1)/max(1, bins))
 		for i := 0; i < len(all); i += per {
 			if len(out) >= maxQueriesPerZone {
-				return nil, "Cloudflare analytics query limit reached"
+				return nil, "Cloudflare analytics query limit reached", ""
 			}
 			chunk := all[i:min(i+per, len(all))]
 			s := QuerySpec{ZoneID: z.id, From: a, To: b, Bucket: w.bucket, Limit: capacity}
@@ -468,7 +478,17 @@ func planQueries(z zoneWork, w windowSpec, now time.Time, limits Limits) ([]Quer
 		}
 		a = b
 	}
-	return out, ""
+	return out, "", note
+}
+
+func retentionText(d time.Duration) string {
+	if d >= 48*time.Hour && d%(24*time.Hour) == 0 {
+		return fmt.Sprintf("%d days", d/(24*time.Hour))
+	}
+	if d >= 2*time.Hour {
+		return fmt.Sprintf("%d hours", d/time.Hour)
+	}
+	return d.String()
 }
 
 func minTime(a, b time.Time) time.Time {
@@ -545,7 +565,7 @@ func (c *Collector) refreshWindow(ctx context.Context, now time.Time, w windowSp
 				continue
 			}
 			p.token = i
-			p.specs, p.reason = planQueries(p.zone, w, now, limits)
+			p.specs, p.reason, p.note = planQueries(p.zone, w, now, limits)
 			break
 		}
 	})
@@ -609,7 +629,7 @@ func (c *Collector) refreshWindow(ctx context.Context, now time.Time, w windowSp
 			continue
 		}
 		remaining -= len(p.rows)
-		next[p.zone.id] = zoneData{rows: dedupeRows(p.rows), keys: p.zone.keys, cacheAvailable: p.cache, updated: now}
+		next[p.zone.id] = zoneData{rows: dedupeRows(p.rows), keys: p.zone.keys, cacheAvailable: p.cache, updated: now, note: p.note}
 		c.budgetMu.Lock()
 		delete(c.cooldowns, key)
 		c.budgetMu.Unlock()

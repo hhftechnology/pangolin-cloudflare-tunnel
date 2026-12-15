@@ -457,6 +457,15 @@ func write(path string, st State) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("save state: %w", err)
 	}
+	// Sync the directory too, or a power loss right after the rename can
+	// bring back the old state, including old ownership of hostnames.
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("save state: %w", err)
+	}
+	if err := errors.Join(dir.Sync(), dir.Close()); err != nil {
+		return fmt.Errorf("state saved but its durability was not confirmed: %w", err)
+	}
 	return nil
 }
 
