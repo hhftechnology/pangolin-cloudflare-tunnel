@@ -1122,3 +1122,95 @@ it("redirects a protected draft into Access review without issuing an ordinary p
   ).toBe("https://app:8443");
   expect(writes()).toEqual([]);
 });
+
+it("keeps the dashboard when a later profile reload fails, with a banner to dismiss", async () => {
+  let reads = 0;
+  setup({
+    respond: (c) => {
+      if (c.path !== "/profiles") return undefined;
+      return reads++ === 0
+        ? Response.json({ enabled: false, profiles: [environmentProfile] })
+        : Response.json({ error: "Profile list busy." }, { status: 503 });
+    },
+  });
+  const user = userEvent.setup();
+  await screen.findByRole("button", { name: "Sync now" });
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByText("Profile list busy.")).toBeDefined();
+  expect(screen.queryByText("Couldn’t load tunnel profiles")).toBeNull();
+  expect(screen.getByRole("button", { name: "Sync now" })).toBeDefined();
+  await user.click(
+    screen.getByRole("button", { name: "Dismiss profile list error" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByText("Profile list busy.")).toBeNull(),
+  );
+});
+
+it("reloads the profile list as well as the state on Refresh", async () => {
+  const { calls } = setup();
+  const user = userEvent.setup();
+  await screen.findByRole("button", { name: "Sync now" });
+  const before = calls.filter((c) => c.path === "/profiles").length;
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() =>
+    expect(calls.filter((c) => c.path === "/profiles").length).toBe(before + 1),
+  );
+});
+
+it("tells a held sync apart from a sync that failed", async () => {
+  let result = "held";
+  setup({
+    respond: (c) =>
+      c.path === "/sync"
+        ? Response.json({ ...fixture().history![0], result })
+        : undefined,
+  });
+  const user = userEvent.setup();
+  const sync = await screen.findByRole("button", { name: "Sync now" });
+  await waitFor(() => expect((sync as HTMLButtonElement).disabled).toBe(false));
+  await user.click(sync);
+  expect(
+    await screen.findByText("Removals held for review. See Activity."),
+  ).toBeDefined();
+  expect(screen.queryByText("Sync needs attention")).toBeNull();
+  result = "partial";
+  await waitFor(() => expect((sync as HTMLButtonElement).disabled).toBe(false));
+  await user.click(sync);
+  expect(await screen.findByText("Sync needs attention")).toBeDefined();
+});
+
+it("keeps polling with a dialog open and says when the state changed", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    history.replaceState(null, "", "/#Services");
+    let reads = 0;
+    const { calls } = setup({
+      respond: (c) => {
+        if (c.path !== "/state") return undefined;
+        const s = fixture();
+        if (reads++ > 0) s.status.paused = true;
+        return Response.json(s);
+      },
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Add hostname" }))[0]!,
+    );
+    const dialog = await screen.findByRole("dialog");
+    const before = calls.filter((c) => c.path === "/state").length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(calls.filter((c) => c.path === "/state").length).toBeGreaterThan(
+      before,
+    );
+    expect(
+      await within(dialog).findByText(
+        /The tunnel changed since you opened this/,
+      ),
+    ).toBeDefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});

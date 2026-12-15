@@ -160,7 +160,26 @@ type Modal = {
   title: string;
   content: ReactNode;
   description?: ReactNode;
+  // What the tunnel looked like when the dialog opened, so the dialog can
+  // say when polling has seen a change since.
+  opened?: string;
 };
+
+// stateKey sums up the parts of the state a dialog is built from. Poll
+// times are left out, so it only changes when the tunnel itself does.
+function stateKey(s?: State) {
+  if (!s) return "";
+  return JSON.stringify([
+    s.status.paused,
+    s.status.hosts,
+    s.rules,
+    s.overrides,
+    s.settings,
+    s.history?.[0]?.id ?? "",
+  ]);
+}
+
+type Notice = { title: string; description?: string; failed?: boolean };
 
 export type Ui = {
   api: Api;
@@ -220,7 +239,8 @@ function ProfileDashboard({
         if (select) setPreferred(select);
       } catch (e) {
         if (signal?.aborted) return;
-        setCatalogue(undefined);
+        // Keep the list already shown; the error is a banner over it, and
+        // only replaces the page when there is no list yet.
         setError(errorText(e));
       }
     },
@@ -271,6 +291,8 @@ function ProfileDashboard({
         profileId={profile?.id}
         canWrite={profile?.active === true}
         profiles={catalogue}
+        profilesError={error}
+        dismissProfilesError={() => setError("")}
         reloadProfiles={reload}
         onSelectProfile={setPreferred}
         managementApi={api}
@@ -287,6 +309,8 @@ function Dashboard({
   profileId,
   canWrite,
   profiles,
+  profilesError,
+  dismissProfilesError,
   reloadProfiles,
   onSelectProfile,
   managementApi,
@@ -297,6 +321,8 @@ function Dashboard({
   profileId?: string;
   canWrite: boolean;
   profiles?: TunnelProfiles;
+  profilesError?: string;
+  dismissProfilesError?: () => void;
   reloadProfiles: (select?: string) => Promise<void>;
   onSelectProfile: (select: string) => void;
   managementApi: Api;
@@ -360,20 +386,27 @@ function Dashboard({
   // Poll again a few seconds after the last answer, never on a fixed beat,
   // so a slow service is never sent a second request while one is waiting.
   useEffect(() => {
-    if (modal || !profileId || isTraffic) return;
+    // Polling goes on behind a dialog: the dialog's content was built when
+    // it opened and is not redrawn, and it says when the tunnel changed.
+    if (!profileId || isTraffic) return;
     const stop = startPolling(refresh, POLL_INTERVAL);
     return () => {
       stop();
       inflight.current?.abort();
     };
-  }, [refresh, modal, profileId, isTraffic]);
+  }, [refresh, profileId, isTraffic]);
 
   const close = () => setModal(undefined);
   const closeModal = (id: number) =>
     setModal((current) => (current?.id === id ? undefined : current));
   const showScoped: Ui["showScoped"] = (title, render) => {
     const id = ++modalId.current;
-    setModal({ id, title, content: render(() => closeModal(id)) });
+    setModal({
+      id,
+      title,
+      content: render(() => closeModal(id)),
+      opened: stateKey(state),
+    });
   };
   const ui: Ui | undefined = state && {
     api,
@@ -391,6 +424,7 @@ function Dashboard({
         title,
         description,
         content: render(() => closeModal(id), cancelRef),
+        opened: stateKey(state),
       });
     },
     close,
@@ -398,18 +432,26 @@ function Dashboard({
     managedProfile: !!profileId && profileId !== "default",
   };
   const paused = state?.status.paused ?? false;
+  const changedNote = modal?.opened !== undefined &&
+    state &&
+    stateKey(state) !== modal.opened && (
+      <Text color="subtle" role="status">
+        The tunnel changed since you opened this. Close it and open it again to
+        work from the latest state.
+      </Text>
+    );
 
-  async function act(action: () => Promise<string>) {
+  async function act(action: () => Promise<string | Notice>) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      const message = await action();
-      const failed = message === "Sync finished with errors. See Activity.";
+      const answer = await action();
+      const notice = typeof answer === "string" ? { title: answer } : answer;
       toast.add({
-        type: failed ? "danger" : "success",
-        title: failed ? "Sync needs attention" : message,
-        description: failed ? message : undefined,
+        type: notice.failed ? "danger" : "success",
+        title: notice.title,
+        description: notice.description,
       });
       await refresh();
     } catch (e) {
@@ -546,7 +588,9 @@ function Dashboard({
                       aria-label="Refresh"
                       startIcon={RefreshCw}
                       onClick={() =>
-                        void (profileId ? refresh() : reloadProfiles())
+                        void (profileId
+                          ? Promise.all([refresh(), reloadProfiles()])
+                          : reloadProfiles())
                       }
                     />
                     <Button
@@ -568,13 +612,7 @@ function Dashboard({
                       onClick={() =>
                         act(async () => {
                           const run = await api.sync();
-                          return run.result === "unchanged"
-                            ? "Everything is already in sync."
-                            : run.result === "success"
-                              ? "Sync finished."
-                              : run.result === "dry-run"
-                                ? "Dry run finished. Nothing was changed. See Activity."
-                                : "Sync finished with errors. See Activity.";
+                          return syncNotice(run.result);
                         })
                       }
                     >
@@ -606,6 +644,16 @@ function Dashboard({
             tabIndex={0}
             className={focusRing.join(" ")}
           >
+            {profilesError && (
+              <Banner
+                type="danger"
+                title="Couldn’t refresh the tunnel profiles"
+                onDismiss={dismissProfilesError}
+                dismissLabel="Dismiss profile list error"
+              >
+                {profilesError}
+              </Banner>
+            )}
             {error && (page !== "Dashboard" || !ui) && (
               <Banner
                 type="danger"
@@ -690,6 +738,7 @@ function Dashboard({
                 <AlertDialog.Description>
                   {modal.description}
                 </AlertDialog.Description>
+                {changedNote}
                 {modal.content}
               </AlertDialog.Body>
             </AlertDialog.Popup>
@@ -708,12 +757,38 @@ function Dashboard({
                 <Dialog.Title>{modal.title}</Dialog.Title>
                 <Dialog.Close />
               </div>
-              <Dialog.Body>{modal.content}</Dialog.Body>
+              <Dialog.Body>
+                {changedNote}
+                {modal.content}
+              </Dialog.Body>
             </Dialog.Popup>
           </Dialog>
         ))}
     </>
   );
+}
+
+// syncNotice says what a sync from the header came to. A run held by the
+// removal limit is the safety check working, not an error.
+function syncNotice(result: string): Notice {
+  switch (result) {
+    case "unchanged":
+      return { title: "Everything is already in sync." };
+    case "success":
+      return { title: "Sync finished." };
+    case "dry-run":
+      return {
+        title: "Dry run finished. Nothing was changed. See Activity.",
+      };
+    case "held":
+      return { title: "Removals held for review. See Activity." };
+    default:
+      return {
+        title: "Sync needs attention",
+        description: "Sync finished with errors. See Activity.",
+        failed: true,
+      };
+  }
 }
 
 function Page({
