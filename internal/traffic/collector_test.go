@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -20,6 +21,8 @@ type fixtureProvider struct {
 	limits            Limits
 	omitCacheRequired bool
 	beforeFetch       func(context.Context)
+	// fetchErrs and settingsErrs fail the next calls in order, then run out.
+	fetchErrs, settingsErrs []error
 }
 
 type fixtureCall struct {
@@ -32,6 +35,11 @@ func (f *fixtureProvider) Settings(ctx context.Context, token, zone string) (Lim
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.settingsCalls++
+	if len(f.settingsErrs) > 0 {
+		err := f.settingsErrs[0]
+		f.settingsErrs = f.settingsErrs[1:]
+		return Limits{}, err
+	}
 	if f.limits.MaxPageSize != 0 {
 		return f.limits, nil
 	}
@@ -48,6 +56,11 @@ func (f *fixtureProvider) Fetch(ctx context.Context, token string, specs []Query
 		call.zones = append(call.zones, s.ZoneID)
 	}
 	f.calls = append(f.calls, call)
+	if len(f.fetchErrs) > 0 {
+		err := f.fetchErrs[0]
+		f.fetchErrs = f.fetchErrs[1:]
+		return nil, err
+	}
 	if err := f.tokenErr[token]; err != nil {
 		return nil, err
 	}
@@ -255,6 +268,106 @@ func TestCollectorNoTrafficAndUnavailableCacheBreakdown(t *testing.T) {
 	}
 }
 
+func TestCollectorRetriesNetworkAndServerErrorsOnce(t *testing.T) {
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name                     string
+		provider                 *fixtureProvider
+		state                    string
+		fetches, settingsQueries int
+	}{
+		{"fetch recovers", &fixtureProvider{fetchErrs: []error{ErrUnavailable}}, "ok", 7, 1},
+		{"settings recover", &fixtureProvider{settingsErrs: []error{ErrUnavailable}}, "ok", 6, 2},
+		{"fails twice", &fixtureProvider{zoneErr: map[string]error{"zone": ErrUnavailable}}, "unavailable", 6, 1},
+		{"refusal is final", &fixtureProvider{zoneErr: map[string]error{"zone": ErrUnauthorized}}, "unavailable", 3, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.provider
+			f.hostRows = map[string][]Row{"zone": {{Host: "a.test", Start: now.Add(-10 * time.Minute), Requests: 5}}}
+			c := New(f, func() []Scope {
+				return []Scope{{ProfileID: "p", ProfileLabel: "A", ZoneID: "zone", Domain: "a.test", Token: "analytics", Hosts: map[string]time.Time{"a.test": now.Add(-time.Hour)}}}
+			})
+			c.now = func() time.Time { return now }
+			c.retryPause = 0
+			c.Demand()
+			c.refresh(t.Context())
+			n := treeNodes(t, c.View("1h"))
+			if n["all"].State != tc.state {
+				t.Fatalf("state %s (%s), want %s", n["all"].State, n["all"].Reason, tc.state)
+			}
+			if tc.state == "ok" && n["all"].Requests != 5 {
+				t.Fatalf("requests %d after a retry", n["all"].Requests)
+			}
+			if len(f.calls) != tc.fetches || f.settingsCalls != tc.settingsQueries {
+				t.Fatalf("%d data and %d settings queries, want %d and %d", len(f.calls), f.settingsCalls, tc.fetches, tc.settingsQueries)
+			}
+		})
+	}
+}
+
+func TestRateLimitedZoneSaysWhenItRetries(t *testing.T) {
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	f := &fixtureProvider{
+		fetchErrs: []error{throttled{after: 12 * time.Minute}},
+		hostRows:  map[string][]Row{"zone": {{Host: "a.test", Start: now.Add(-10 * time.Minute), Requests: 5}}},
+	}
+	c := New(f, func() []Scope {
+		return []Scope{{ProfileID: "p", ProfileLabel: "A", ZoneID: "zone", Domain: "a.test", Token: "analytics", Hosts: map[string]time.Time{"a.test": now.Add(-time.Hour)}}}
+	})
+	c.now = func() time.Time { return now }
+	c.retryPause = 0
+	c.Demand()
+	c.refresh(t.Context())
+	want := now.Add(12 * time.Minute)
+	for id, n := range treeNodes(t, c.View("1h")) {
+		if n.Reason != reasonRateLimited || n.RetryAt == nil || !n.RetryAt.Equal(want) {
+			t.Fatalf("%s: reason %q, retry at %v, want %v", id, n.Reason, n.RetryAt, want)
+		}
+	}
+
+	now = want.Add(time.Minute)
+	c.Demand()
+	c.refresh(t.Context())
+	for id, n := range treeNodes(t, c.View("1h")) {
+		if n.State != "ok" || n.RetryAt != nil {
+			t.Fatalf("%s after the wait: state %s, retry at %v", id, n.State, n.RetryAt)
+		}
+	}
+}
+
+func TestRetryAtWaitsForBudgetAndCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	c := New(&fixtureProvider{}, func() []Scope { return nil })
+	c.now = func() time.Time { return now }
+	full := budget{since: now.Add(-time.Minute), count: requestBudget}
+	c.budgets[sha256.Sum256([]byte("spent"))] = full
+	c.budgets[sha256.Sum256([]byte("backoff"))] = budget{until: now.Add(9 * time.Minute)}
+	if got, want := c.retryAt("1h/zone", []string{"spent"}, now), now.Add(4*time.Minute); !got.Equal(want) {
+		t.Fatalf("spent budget: %v, want %v", got, want)
+	}
+	if got, want := c.retryAt("1h/zone", []string{"backoff", "spent"}, now), now.Add(4*time.Minute); !got.Equal(want) {
+		t.Fatalf("earliest token: %v, want %v", got, want)
+	}
+	c.cooldowns["1h/zone"] = cooldown{until: now.Add(6 * time.Minute), strikes: 3}
+	if got, want := c.retryAt("1h/zone", []string{"spent"}, now), now.Add(6*time.Minute); !got.Equal(want) {
+		t.Fatalf("zone cooldown: %v, want %v", got, want)
+	}
+	if got := c.retryAt("1h/other", []string{"fresh"}, now); !got.IsZero() {
+		t.Fatalf("free token: %v, want no retry time", got)
+	}
+}
+
+func TestRetryPauseStopsWithContext(t *testing.T) {
+	c := New(&fixtureProvider{}, func() []Scope { return nil })
+	c.retryPause = time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if c.pauseBeforeRetry(ctx) {
+		t.Fatal("retry continued after cancellation")
+	}
+}
+
 func TestInvalidationRejectsInFlightSnapshot(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -319,6 +432,33 @@ func BenchmarkBuildTree4000Hosts(b *testing.B) {
 	b.ReportAllocs()
 	for range b.N {
 		makeView(scopes, nil, windows[0], now, nil)
+	}
+}
+
+// BenchmarkBuildTree4000HostsWithData builds the hour view for 4,000
+// hostnames that each have a row in every minute bucket.
+func BenchmarkBuildTree4000HostsWithData(b *testing.B) {
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	from, _ := windows[0].bounds(now)
+	scopes := make([]Scope, 16)
+	data := map[string]zoneData{}
+	for i := range scopes {
+		id := fmt.Sprintf("%032x", i+1)
+		s := Scope{ProfileID: fmt.Sprintf("p%02d", i), ProfileLabel: fmt.Sprintf("Profile %d", i), ZoneID: id, Token: "analytics", Domain: fmt.Sprintf("p%02d.test", i), Hosts: map[string]time.Time{}}
+		z := zoneData{keys: map[[32]byte]bool{sha256.Sum256([]byte(s.Token)): true}, cacheAvailable: true, updated: now}
+		for j := range 250 {
+			host := fmt.Sprintf("h%d.%s", j, s.Domain)
+			s.Hosts[host] = now.Add(-2 * time.Hour)
+			for k := range 60 {
+				z.rows = append(z.rows, Row{Host: host, Start: from.Add(time.Duration(k) * time.Minute), Requests: 3, Bytes: 4096, CacheServed: 1, CacheAvailable: true})
+			}
+		}
+		scopes[i] = s
+		data[id] = z
+	}
+	b.ReportAllocs()
+	for range b.N {
+		makeView(scopes, data, windows[0], now, nil)
 	}
 }
 

@@ -9,6 +9,7 @@ import {
   formatBytes,
   formatCount,
   formatRate,
+  formatReason,
   useTrafficResource,
   windows,
 } from "./traffic";
@@ -277,7 +278,7 @@ export function Traffic({
                 </Text>
               )}
               {selected.reason && selected.state !== "ok" && (
-                <Text color="subtle">{selected.reason}</Text>
+                <Text color="subtle">{formatReason(selected)}</Text>
               )}
               {selected.state === "loading" && (
                 <LoadingPanel

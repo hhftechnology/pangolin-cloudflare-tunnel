@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -53,25 +54,30 @@ func validHost(host string) bool {
 }
 
 func newOwners(scopes []Scope) hostOwners {
-	o := hostOwners{map[string]ownership{}, map[string]ownership{}}
+	total := 0
+	for _, s := range scopes {
+		total += len(s.Hosts)
+	}
+	o := hostOwners{make(map[string]ownership, min(total, maxTrackedHosts)), map[string]ownership{}}
 	remaining := maxTrackedHosts
+	var keys []string
 	for i, s := range scopes {
 		if remaining == 0 {
 			break
 		}
-		keys := make([]string, 0, len(s.Hosts))
+		keys = keys[:0]
 		for h := range s.Hosts {
 			keys = append(keys, h)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, raw := range keys {
-			host := canonicalName(raw)
+			name := canonicalName(raw)
 			since := s.Hosts[raw]
 			if since.IsZero() {
 				continue
 			} // pre-migration ownership is unproved
-			dest := o.exact
-			if suffix, ok := strings.CutPrefix(host, "*."); ok {
+			host, dest := name, o.exact
+			if suffix, ok := strings.CutPrefix(name, "*."); ok {
 				dest = o.wild
 				host = suffix
 			}
@@ -82,7 +88,7 @@ func newOwners(scopes []Scope) hostOwners {
 			if exists && !since.After(other.since) {
 				continue
 			}
-			dest[host] = ownership{i, canonicalName(raw), since}
+			dest[host] = ownership{i, name, since}
 			if !exists {
 				remaining--
 			}

@@ -25,6 +25,8 @@ export type TrafficNode = TrafficCounts & {
   label: string;
   state: TrafficState;
   reason?: string;
+  /** When a rate-limited scope will next be read from Cloudflare. */
+  retryAt?: string;
   updatedAt?: string;
   requestsPerMin: number;
   mbps: number;
@@ -41,6 +43,18 @@ const short = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 export const formatCount = (value: number) => count.format(value);
 export const formatRate = (value: number, unit: string) =>
   (value > 0 && value < 0.01 ? "<0.01" : short.format(value)) + " " + unit;
+
+/** "Cloudflare analytics rate limited, retrying after 10:42" in local time. */
+export function formatReason(node: Pick<TrafficNode, "reason" | "retryAt">) {
+  if (!node.reason || !node.retryAt) return node.reason;
+  const at = new Date(node.retryAt);
+  if (Number.isNaN(at.getTime())) return node.reason;
+  return (
+    node.reason +
+    ", retrying after " +
+    at.toLocaleTimeString(undefined, { timeStyle: "short" })
+  );
+}
 
 export function formatBytes(bytes: number) {
   const scales = ["B", "kB", "MB", "GB", "TB", "PB"];
