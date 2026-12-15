@@ -172,6 +172,7 @@ func TestRoutersFollowsPagination(t *testing.T) {
 	srv := pagedServer(t, 250, 0)
 	defer srv.Close()
 	c := NewClient(srv.URL)
+	c.perPage = 100
 	routers, err := c.Routers(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +194,9 @@ func TestRoutersEmpty(t *testing.T) {
 func TestRoutersFailsWholeListOnAnyPageError(t *testing.T) {
 	srv := pagedServer(t, 250, 2)
 	defer srv.Close()
-	routers, err := NewClient(srv.URL).Routers(context.Background())
+	c := NewClient(srv.URL)
+	c.perPage = 100
+	routers, err := c.Routers(context.Background())
 	if err == nil || routers != nil || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Fatalf("got %d routers, err %v", len(routers), err)
 	}
@@ -412,5 +415,81 @@ func TestRoutersDistinguishesInactiveAndMalformedEnabled(t *testing.T) {
 				t.Fatalf("did not preserve inactive router: %v %v", batch, err)
 			}
 		})
+	}
+}
+
+// shiftingServer serves routers r0..r(n-1) two per page. On the reads
+// shift picks (counted from 1), it removes r0 right after serving page 1,
+// so the next page starts one router later and r2 falls between the pages.
+func shiftingServer(t *testing.T, n int, shift func(read int) bool) *httptest.Server {
+	t.Helper()
+	removed, read := false, 0
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page == 1 {
+			removed = false
+			read++
+		}
+		var names []string
+		for i := range n {
+			if i == 0 && removed {
+				continue
+			}
+			names = append(names, fmt.Sprintf("r%d", i))
+		}
+		start, end := min((page-1)*2, len(names)), min(page*2, len(names))
+		routers := []Router{}
+		for _, name := range names[start:end] {
+			routers = append(routers, Router{Name: name, Status: "enabled", Rule: "Host(`" + name + ".example.com`)", EntryPoints: []string{"websecure"}})
+		}
+		next := 1
+		if end < len(names) {
+			next = page + 1
+		}
+		if page == 1 && shift(read) {
+			removed = true
+		}
+		w.Header().Set("X-Next-Page", strconv.Itoa(next))
+		_ = json.NewEncoder(w).Encode(routers)
+	}))
+}
+
+// G3: a router that falls between two pages while the list changes must
+// not look unpublished.
+func TestRoutersRereadsWhenTheListShiftsBetweenPages(t *testing.T) {
+	srv := shiftingServer(t, 6, func(read int) bool { return read == 1 })
+	defer srv.Close()
+	c := NewClient(srv.URL)
+	c.perPage = 2
+	routers, err := c.Routers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, r := range routers {
+		names = append(names, r.Name)
+	}
+	if !slices.Equal(names, []string{"r0", "r1", "r2", "r3", "r4", "r5"}) {
+		t.Fatalf("routers %v", names)
+	}
+
+	flapping := shiftingServer(t, 6, func(read int) bool { return read%2 == 1 })
+	defer flapping.Close()
+	c = NewClient(flapping.URL)
+	c.perPage = 2
+	if routers, err := c.Routers(context.Background()); err == nil {
+		t.Fatalf("a list that never settles must fail, got %d routers", len(routers))
+	}
+}
+
+func TestRoutersAsksForLargePages(t *testing.T) {
+	var asked string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query().Get("per_page")
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer srv.Close()
+	if _, err := NewClient(srv.URL).Routers(context.Background()); err != nil || asked != "1000" {
+		t.Fatalf("per_page %q err %v", asked, err)
 	}
 }

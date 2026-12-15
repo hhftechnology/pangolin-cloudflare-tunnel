@@ -87,7 +87,7 @@ type Client struct {
 func NewClient(base string) *Client {
 	return &Client{
 		base:    base,
-		perPage: 100,
+		perPage: 1000,
 		sleep:   sleepCtx,
 		http: &http.Client{
 			Timeout: 10 * time.Second,
@@ -103,20 +103,60 @@ const maxPages = 1000
 // Routers returns every HTTP router, following Traefik's pagination.
 //
 // Any failure returns an error and no routers, so the caller never mistakes an
-// unreachable or broken API for an empty configuration.
+// unreachable or broken API for an empty configuration. Pages are not a
+// snapshot: a router added or removed while they are read shifts the rest,
+// and one router can fall between two pages. So a list that needed more than
+// one page is read again, and used only once two reads in a row agree.
 func (c *Client) Routers(ctx context.Context) ([]Router, error) {
+	prev, pages, err := c.readAll(ctx)
+	if err != nil || pages == 1 {
+		return prev, err
+	}
+	for range maxRereads {
+		cur, _, err := c.readAll(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if sameNames(prev, cur) {
+			return cur, nil
+		}
+		prev = cur
+	}
+	return nil, errors.New("traefik's router list kept changing while it was read; it is read again on the next poll")
+}
+
+const maxRereads = 3
+
+func (c *Client) readAll(ctx context.Context) ([]Router, int, error) {
 	var all []Router
 	for page := 1; page <= maxPages; page++ {
 		batch, next, err := c.page(ctx, page)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		all = append(all, batch...)
 		if next <= page {
-			return all, nil
+			return all, page, nil
 		}
 	}
-	return nil, errors.New("traefik API returned too many pages")
+	return nil, 0, errors.New("traefik API returned too many pages")
+}
+
+func sameNames(a, b []Router) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	names := make(map[string]int, len(a))
+	for _, r := range a {
+		names[r.Name]++
+	}
+	for _, r := range b {
+		if names[r.Name] == 0 {
+			return false
+		}
+		names[r.Name]--
+	}
+	return true
 }
 
 func (c *Client) page(ctx context.Context, page int) ([]Router, int, error) {
