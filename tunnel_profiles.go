@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/cloudflare"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/config"
@@ -24,7 +25,30 @@ type tunnelRuntime struct {
 	cloud  *cloudflare.Client
 	cancel context.CancelFunc
 	done   chan struct{}
+	// activating cancels an activation that is still checking the
+	// provider; cancelled records that a deactivate asked for it.
+	activating context.CancelFunc
+	cancelled  bool
 }
+
+// running reports whether the runtime's worker has not exited yet,
+// including a worker that was told to stop and is finishing a sync.
+func (rt *tunnelRuntime) running() bool {
+	if rt.done == nil {
+		return false
+	}
+	select {
+	case <-rt.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// stopWait bounds how long a deactivate waits for a sync to wind down
+// before it answers; the worker still stops on its own afterwards.
+const stopWait = 30 * time.Second
+
 type tunnelDirectory struct {
 	mu             sync.RWMutex
 	registry       *profiles.Store
@@ -195,6 +219,9 @@ func (d *tunnelDirectory) Update(id string, edit server.ProfileEdit) (server.Pro
 	if cur.Active && changing {
 		return server.ProfileView{}, errors.New("deactivate this tunnel before replacing credentials")
 	}
+	if rt := d.runtimes[id]; changing && rt != nil && rt.running() {
+		return server.ProfileView{}, errors.New("this tunnel is still stopping its last sync; try again in a moment")
+	}
 	if (edit.AccessTeam == "") != (edit.AccessToken == "") {
 		return server.ProfileView{}, errors.New("supply both the team and token when changing Access settings")
 	}
@@ -238,10 +265,16 @@ func (d *tunnelDirectory) SetActive(ctx context.Context, id string, active bool)
 	if !ok {
 		return server.ProfileView{}, errors.New("tunnel profile not found or managed by environment")
 	}
+	rt := d.runtimes[id]
+	if !active && rt != nil && rt.activating != nil {
+		// The activation is still checking the provider. Cancel it so the
+		// tunnel does not start after the user asked it to stay off.
+		rt.cancelled = true
+		rt.activating()
+	}
 	if cur.Active == active {
 		return server.ProfileInfo(cur), nil
 	}
-	rt := d.runtimes[id]
 	if rt == nil {
 		var err error
 		rt, err = d.build(cur, nil)
@@ -251,10 +284,24 @@ func (d *tunnelDirectory) SetActive(ctx context.Context, id string, active bool)
 		d.runtimes[id] = rt
 	}
 	if active {
+		if rt.activating != nil {
+			return server.ProfileView{}, errors.New("this tunnel is already being activated")
+		}
+		if rt.running() {
+			return server.ProfileView{}, errors.New("this tunnel is still stopping its last sync; try again in a moment")
+		}
 		// Provider checks are read-only and must not block other profiles.
+		checkCtx, cancel := context.WithCancel(ctx)
+		rt.activating, rt.cancelled = cancel, false
 		d.mu.Unlock()
-		err := verifyActivation(ctx, rt)
+		err := verifyActivation(checkCtx, rt)
+		cancel()
 		d.mu.Lock()
+		rt.activating = nil
+		if rt.cancelled {
+			rt.cancelled = false
+			return server.ProfileView{}, errors.New("activation was cancelled because the tunnel was deactivated")
+		}
 		if err != nil {
 			return server.ProfileView{}, err
 		}
@@ -276,11 +323,28 @@ func (d *tunnelDirectory) SetActive(ctx context.Context, id string, active bool)
 	if active {
 		d.start(rt)
 	} else if rt.cancel != nil {
-		rt.cancel()
-		<-rt.done
+		stop, done := rt.cancel, rt.done
 		rt.cancel = nil
+		stop()
+		// Wait for the sync to wind down without holding the directory, so
+		// other profiles and the Traffic page keep answering meanwhile.
+		d.mu.Unlock()
+		d.waitStopped(ctx, id, done)
+		d.mu.Lock()
 	}
 	return server.ProfileInfo(next), nil
+}
+
+func (d *tunnelDirectory) waitStopped(ctx context.Context, id string, done <-chan struct{}) {
+	timer := time.NewTimer(stopWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		d.log.Warn("tunnel profile is still finishing its last sync after deactivation", "profile", id)
+	case <-timer.C:
+		d.log.Warn("tunnel profile is still finishing its last sync after deactivation", "profile", id)
+	}
 }
 
 func (d *tunnelDirectory) invalidateTraffic() {
