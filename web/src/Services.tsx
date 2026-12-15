@@ -44,7 +44,8 @@ import {
   field,
   Form,
   StatusBadge,
-  Switch,
+  Table,
+  TableFrame,
   Field,
   Heading,
   LoadingPanel,
@@ -164,56 +165,58 @@ export function Services({ ui }: { ui: Ui }) {
           )}
         </Empty>
       ) : (
-        <section className="panel hostname-table" aria-label="Hostnames">
-          <table aria-label="Hostnames">
-            <thead>
-              <tr>
-                <th scope="col">Hostname</th>
-                <th scope="col">Origin</th>
-                <th scope="col">Status</th>
-                {!ui.readOnly && <th scope="col">Actions</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {shown.length === 0 ? (
-                <tr>
-                  <td colSpan={ui.readOnly ? 3 : 4}>
-                    <Text color="subtle">No hostnames match.</Text>
-                  </td>
-                </tr>
-              ) : (
-                shown.map((host) => (
-                  <tr key={host.hostname} data-testid="hostname-row">
-                    <td>
-                      <HostDetails host={host} />
-                    </td>
-                    <td>
-                      <span className="mobile-cell-label" aria-hidden="true">
-                        Origin
-                      </span>
-                      <HostOrigin host={host} />
-                    </td>
-                    <td>
-                      <span className="mobile-cell-label" aria-hidden="true">
-                        Status
-                      </span>
-                      <HostStatus host={host} />
-                    </td>
-                    {!ui.readOnly && (
-                      <td>
-                        <HostActions
-                          host={host}
-                          ui={ui}
-                          rule={rules.find((r) => r.id === host.ruleId)}
-                        />
-                      </td>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </section>
+        <TableFrame label="Hostnames" tableClassName="min-w-[46rem]">
+          <colgroup>
+            <col />
+            <col />
+            <col />
+            {!ui.readOnly && <col className="w-40" />}
+          </colgroup>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head>Hostname</Table.Head>
+              <Table.Head>Origin</Table.Head>
+              <Table.Head>Status</Table.Head>
+              {!ui.readOnly && <Table.Head align="right">Actions</Table.Head>}
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
+            {shown.length === 0 ? (
+              <Table.Row>
+                <Table.Cell colSpan={ui.readOnly ? 3 : 4}>
+                  <Text color="subtle">No hostnames match.</Text>
+                </Table.Cell>
+              </Table.Row>
+            ) : (
+              shown.map((host) => (
+                <Table.Row
+                  key={host.hostname}
+                  hoverable
+                  data-testid="hostname-row"
+                >
+                  <Table.Cell layout="fill">
+                    <HostDetails host={host} />
+                  </Table.Cell>
+                  <Table.Cell layout="fill">
+                    <HostOrigin host={host} />
+                  </Table.Cell>
+                  <Table.Cell layout="fill">
+                    <HostStatus host={host} />
+                  </Table.Cell>
+                  {!ui.readOnly && (
+                    <Table.Cell align="right">
+                      <HostActions
+                        host={host}
+                        ui={ui}
+                        rule={rules.find((r) => r.id === host.ruleId)}
+                      />
+                    </Table.Cell>
+                  )}
+                </Table.Row>
+              ))
+            )}
+          </Table.Body>
+        </TableFrame>
       )}
     </>
   );
@@ -628,7 +631,7 @@ export function RuleEditor({
         </Text>
       </div>
       {legacyZone && domains.length > 0 && (
-        <Switch
+        <Checkbox
           label="Use a hostname from an unnamed configured zone"
           checked={useFullHost}
           onCheckedChange={setUseFullHost}
@@ -650,8 +653,7 @@ export function RuleEditor({
             label="Subdomain (optional)"
             value={subdomain}
             onChange={(event) => setSubdomain(event.target.value)}
-            placeholder="e.g. www, blog, api"
-            hint="Leave blank to use the domain itself."
+            hint="For example www, blog or api. Leave blank to use the domain itself."
             autoComplete="off"
             maxLength={253}
           />
@@ -679,7 +681,6 @@ export function RuleEditor({
                 label="Filter domains"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
-                placeholder="Find a configured zone"
                 maxLength={253}
               />
             )}
@@ -699,8 +700,7 @@ export function RuleEditor({
           name="path"
           label="Path (optional)"
           defaultValue={rule?.path}
-          placeholder="^/blog"
-          hint="A Go regular expression matched against the request path."
+          hint="A Go regular expression matched against the request path, for example ^/blog."
           maxLength={512}
           autoComplete="off"
         />
@@ -770,7 +770,7 @@ export function RuleEditor({
         access={
           canProtect ? (
             <>
-              <Switch
+              <Checkbox
                 label="Protect with Access"
                 description="Continue to the reviewed Access workflow instead of publishing directly. Applies to a new exact HTTP(S) hostname without a Path filter."
                 checked={protect}

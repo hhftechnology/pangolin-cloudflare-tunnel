@@ -25,6 +25,9 @@ import { Icon } from "../yads/components/Icon";
 import { Heading } from "../yads/components/Text";
 import { Skeleton } from "../yads/components/Skeleton";
 import { Badge } from "../yads/components/Badge";
+import { Table } from "../yads/components/Table";
+import { cn } from "../yads/lib/cn";
+import { focusRing } from "../yads/lib/focus";
 import { errorText } from "./api";
 import type { Page } from "./App";
 
@@ -42,7 +45,47 @@ export {
 import { Text } from "../yads/components/Text";
 export { Text };
 export { Dialog } from "../yads/components/Dialog";
-export { Switch } from "../yads/components/Switch";
+export { Table };
+
+/**
+ * The frame YADS asks for around a composed table: a labelled, focusable
+ * region that scrolls sideways on narrow screens and isolates the sticky head.
+ */
+export function TableFrame({
+  label,
+  className,
+  tableClassName,
+  children,
+}: {
+  label: string;
+  className?: string;
+  /** In children mode the widths are the caller's, minimum included. */
+  tableClassName?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label={label}
+      className={cn(
+        "isolate overflow-x-auto rounded-lg border border-surface-border bg-surface-background-primary",
+        focusRing,
+        className,
+      )}
+    >
+      <table
+        className={cn(
+          "w-full table-fixed border-separate border-spacing-0 font-sans",
+          tableClassName,
+        )}
+      >
+        <caption className="sr-only">{label}</caption>
+        {children}
+      </table>
+    </div>
+  );
+}
 
 export function Brand() {
   return (
@@ -83,7 +126,7 @@ export function TextField({
   label,
   hint,
   ...props
-}: ComponentProps<typeof Input> & { label: string; hint?: string }) {
+}: ComponentProps<typeof Input> & { label: string; hint?: ReactNode }) {
   return (
     <Field label={label} description={hint}>
       <Input {...props} />

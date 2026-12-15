@@ -995,21 +995,21 @@ it("keeps the Cloudflare hostname sections and options in the published applicat
 
   const fields = [
     dialog.getByLabelText("HTTP Host Header"),
-    dialog.getByRole("switch", { name: "Disable chunked encoding" }),
+    dialog.getByRole("checkbox", { name: "Disable chunked encoding" }),
     dialog.getByLabelText("Origin Server Name"),
     dialog.getByLabelText("CA Pool"),
     dialog.getByLabelText("TLS Timeout"),
-    dialog.getByRole("switch", {
+    dialog.getByRole("checkbox", {
       name: "Disable TLS certificate verification",
     }),
-    dialog.getByRole("switch", { name: "Match SNI to host" }),
-    dialog.getByRole("switch", { name: "Use HTTP/2 to origin" }),
+    dialog.getByRole("checkbox", { name: "Match SNI to host" }),
+    dialog.getByRole("checkbox", { name: "Use HTTP/2 to origin" }),
     dialog.getByLabelText("Connect Timeout"),
     dialog.getByLabelText("Keep-Alive Timeout"),
     dialog.getByLabelText("Keep-Alive Connections"),
     dialog.getByLabelText("TCP Keep-Alive Interval"),
     dialog.getByRole("combobox", { name: "Proxy Type" }),
-    dialog.getByRole("switch", { name: "Disable Happy Eyeballs" }),
+    dialog.getByRole("checkbox", { name: "Disable Happy Eyeballs" }),
   ];
   for (let i = 1; i < fields.length; i++) {
     expect(
@@ -1024,7 +1024,7 @@ it("keeps the Cloudflare hostname sections and options in the published applicat
   await user.type(dialog.getByLabelText("CA Pool"), "/etc/cloudflared/ca.pem");
   await user.type(dialog.getByLabelText("TLS Timeout"), "20");
   await user.click(
-    dialog.getByRole("switch", {
+    dialog.getByRole("checkbox", {
       name: "Disable TLS certificate verification",
     }),
   );
@@ -1032,7 +1032,7 @@ it("keeps the Cloudflare hostname sections and options in the published applicat
     dialog.getByText("The connector will not verify the origin certificate"),
   ).toBeDefined();
   await user.click(
-    dialog.getByRole("switch", {
+    dialog.getByRole("checkbox", {
       name: "Disable TLS certificate verification",
     }),
   );
@@ -1105,7 +1105,9 @@ it("redirects a protected draft into Access review without issuing an ordinary p
   await user.type(draft.getByLabelText("Subdomain (optional)"), "clinic");
   await user.type(draft.getByLabelText("Service URL"), "https://app:8443");
   await user.click(draft.getByRole("button", { name: /^Access/ }));
-  await user.click(draft.getByRole("switch", { name: "Protect with Access" }));
+  await user.click(
+    draft.getByRole("checkbox", { name: "Protect with Access" }),
+  );
   await user.click(
     draft.getByRole("button", { name: "Continue to Access review" }),
   );

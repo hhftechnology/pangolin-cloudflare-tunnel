@@ -16,6 +16,7 @@ import {
 import { TrafficChart } from "./trafficChart";
 import {
   ago,
+  Badge,
   Banner,
   Button,
   Heading,
@@ -186,7 +187,8 @@ export function Traffic({
                       : "No recent rate"}
                   </span>
                 </button>
-                <TrafficStatus node={node} />
+                {/* Only a scope that is not current carries a badge. */}
+                {node.state !== "ok" && <TrafficStatus node={node} />}
               </div>
               {expanded && list(node.id, depth + 1)}
             </li>
@@ -234,7 +236,7 @@ export function Traffic({
             </Text>
           )}
           {nodes?.some((node) => node.estimate) && (
-            <StatusBadge tone="wait">Estimate</StatusBadge>
+            <Badge color="neutral">Estimate</Badge>
           )}
         </div>
       </div>
@@ -242,11 +244,13 @@ export function Traffic({
         <Banner
           type="danger"
           title={
-            tree.value
-              ? "Traffic refresh failed. Showing the last available figures."
-              : "Traffic could not be loaded. Trying again."
+            tree.value ? "Traffic refresh failed" : "Traffic could not load"
           }
-        />
+        >
+          {tree.value
+            ? "Showing the last available figures. Trying again."
+            : "Trying again."}
+        </Banner>
       )}
       {!nodes && !tree.failed && <TrafficSkeleton />}
       {nodes && (

@@ -12,7 +12,7 @@ import {
   Form,
   Heading,
   LoadingPanel,
-  Switch,
+  Checkbox,
   Text,
   TextField,
 } from "./ui";
@@ -125,8 +125,11 @@ export function OriginSections({
   ) => (
     <TextField
       label={label}
-      hint={hint}
-      placeholder={sample}
+      hint={
+        <>
+          {hint} For example <code>{sample}</code>
+        </>
+      }
       maxLength={key === "caPool" ? 512 : 253}
       autoComplete="off"
       value={values[key] ?? defaults[key] ?? ""}
@@ -149,8 +152,9 @@ export function OriginSections({
     return (
       <TextField
         label={label}
-        hint={hint}
-        placeholder={String(defaults[key] ?? sample)}
+        hint={
+          hint + " Leave blank to use " + String(defaults[key] ?? sample) + "."
+        }
         type="text"
         inputMode="numeric"
         maxLength={5}
@@ -165,7 +169,7 @@ export function OriginSections({
     description: string,
     fallback = defaults[key] ?? false,
   ) => (
-    <Switch
+    <Checkbox
       label={label}
       description={description}
       checked={values[key] ?? fallback}
@@ -381,7 +385,7 @@ export function DefaultHostnameOptions({ ui }: { ui: Ui }) {
   return (
     <section className="panel summary stack" aria-labelledby={title}>
       <div className="bar">
-        <Heading id={title} level={2}>
+        <Heading id={title} level={3}>
           Default hostname options
         </Heading>
         {result && !editing && !readOnly && (
@@ -407,6 +411,7 @@ export function DefaultHostnameOptions({ ui }: { ui: Ui }) {
           title="Couldn’t load hostname defaults"
           action={
             <Button
+              appearance="secondary"
               onClick={() => {
                 setIssue("");
                 setRetry((value) => value + 1);
@@ -468,7 +473,6 @@ function DefaultHostnameOptionsForm({
       <OriginHelp />
       <OriginSections
         values={values}
-        headingLevel={3}
         change={(key, value) =>
           setValues((current) => ({ ...current, [key]: value }))
         }

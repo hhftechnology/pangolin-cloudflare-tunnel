@@ -22,5 +22,10 @@
     "tests",
     "yads",
     "*.ts"
+  ],
+  "references": [
+    {
+      "path": "./tsconfig.yads.json"
+    }
   ]
 }

@@ -928,7 +928,9 @@ test("edits hostname options on a narrow viewport and applies profile defaults t
   await defaults.getByRole("button", { name: /^Connection\b/ }).click();
   await defaults.getByLabel("Connect Timeout", { exact: true }).fill("31");
   await defaults.getByRole("button", { name: /^TLS\b/ }).click();
-  await defaults.getByRole("switch", { name: "Use HTTP/2 to origin" }).click();
+  await defaults
+    .getByRole("checkbox", { name: "Use HTTP/2 to origin" })
+    .click();
   await defaults
     .getByRole("button", { name: "Save hostname defaults" })
     .click();
@@ -956,7 +958,9 @@ test("edits hostname options on a narrow viewport and applies profile defaults t
       .getByLabel("CA Pool", { exact: true })
       .fill("/etc/cloudflared/ca.pem");
     await dialog.getByLabel("TLS Timeout", { exact: true }).fill("12");
-    const http2 = dialog.getByRole("switch", { name: "Use HTTP/2 to origin" });
+    const http2 = dialog.getByRole("checkbox", {
+      name: "Use HTTP/2 to origin",
+    });
     await expect(http2).toBeChecked();
     await http2.click();
     await expect(http2).not.toBeChecked();

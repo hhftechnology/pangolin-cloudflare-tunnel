@@ -1,7 +1,6 @@
 import { useId } from "react";
 import { Accordion } from "../yads/components/Accordion";
-import { focusRing } from "../yads/lib/focus";
-import { Text } from "./ui";
+import { Table, TableFrame, Text } from "./ui";
 import { formatBytes, formatCount, type TrafficBucket } from "./traffic";
 
 const axisDate = new Intl.DateTimeFormat(undefined, {
@@ -128,38 +127,42 @@ export function TrafficChart({
         <Accordion.Item value="intervals">
           <Accordion.Trigger>Interval data</Accordion.Trigger>
           <Accordion.Panel>
-            <div
-              className={["traffic-interval-scroll", ...focusRing].join(" ")}
-              role="region"
-              aria-label="Traffic interval table"
-              tabIndex={0}
+            <TableFrame
+              label={"Intervals for " + label}
+              className="max-h-72"
+              tableClassName="min-w-[40rem]"
             >
-              <table>
-                <caption>Intervals for {label}</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Interval</th>
-                    <th scope="col">Requests</th>
-                    <th scope="col">HTTP 4xx</th>
-                    <th scope="col">HTTP 5xx</th>
-                    <th scope="col">Response bytes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {buckets.map((b) => (
-                    <tr key={b.start}>
-                      <th scope="row">
-                        {fullDate.format(Date.parse(b.start))}
-                      </th>
-                      <td>{formatCount(b.requests)}</td>
-                      <td>{formatCount(b.clientErrors)}</td>
-                      <td>{formatCount(b.serverErrors)}</td>
-                      <td>{formatCount(b.bytes)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+              <Table.Header>
+                <Table.Row>
+                  <Table.Head>Interval</Table.Head>
+                  <Table.Head align="right">Requests</Table.Head>
+                  <Table.Head align="right">HTTP 4xx</Table.Head>
+                  <Table.Head align="right">HTTP 5xx</Table.Head>
+                  <Table.Head align="right">Response bytes</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body>
+                {buckets.map((b) => (
+                  <Table.Row key={b.start}>
+                    <Table.Cell>
+                      {fullDate.format(Date.parse(b.start))}
+                    </Table.Cell>
+                    <Table.Cell align="right" numeric>
+                      {formatCount(b.requests)}
+                    </Table.Cell>
+                    <Table.Cell align="right" numeric>
+                      {formatCount(b.clientErrors)}
+                    </Table.Cell>
+                    <Table.Cell align="right" numeric>
+                      {formatCount(b.serverErrors)}
+                    </Table.Cell>
+                    <Table.Cell align="right" numeric>
+                      {formatBytes(b.bytes)}
+                    </Table.Cell>
+                  </Table.Row>
+                ))}
+              </Table.Body>
+            </TableFrame>
           </Accordion.Panel>
         </Accordion.Item>
       </Accordion>
