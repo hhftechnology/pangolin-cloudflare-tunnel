@@ -1,0 +1,23 @@
+{
+  "result": {
+    "id": "rec00000000000000000000000000001",
+    "name": "app.pct-test.example.com",
+    "type": "CNAME",
+    "content": "6ff42ae2-765d-4adf-8112-31c55c1551ef.cfargotunnel.com",
+    "proxiable": true,
+    "proxied": true,
+    "ttl": 1,
+    "settings": {
+      "flatten_cname": false
+    },
+    "meta": {},
+    "comment": "managed by pangolin-cloudflare-tunnel",
+    "tags": [],
+    "created_on": "2026-12-15T01:03:42.969241Z",
+    "modified_on": "2026-12-15T01:03:42.969241Z",
+    "comment_modified_on": "2026-12-15T01:03:42.969241Z"
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}

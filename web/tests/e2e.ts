@@ -155,3 +155,62 @@ export const hostRow = (page: Page, hostname: string) =>
     .getByRole("region", { name: "Hostnames" })
     .getByRole("listitem")
     .filter({ hasText: hostname });
+
+async function readState(context: APIRequestContext) {
+  const r = await context.get("/api/state");
+  expect(r.ok(), "read /api/state").toBeTruthy();
+  return r.json() as Promise<{
+    status: { lastPoll: string; paused: boolean };
+  }>;
+}
+
+/**
+ * Waits until the service has finished `count` more polls after this call,
+ * so a test can check that something did NOT happen without a fixed sleep.
+ * The page must be signed in.
+ */
+export async function waitForPolls(page: Page, count = 2) {
+  let last = (await readState(page.request)).status.lastPoll;
+  for (let i = 0; i < count; i++) {
+    await expect
+      .poll(async () => (await readState(page.request)).status.lastPoll)
+      .not.toBe(last);
+    last = (await readState(page.request)).status.lastPoll;
+  }
+}
+
+/**
+ * Puts the service back to a known state before a test, whatever an earlier
+ * test left behind: syncing resumed. Each test can then run on its own.
+ */
+export async function resetService(baseURL: string) {
+  const context = await request.newContext({ baseURL });
+  try {
+    const login = await context.post("/api/login", { data: { password } });
+    expect(login.ok(), "sign in for reset").toBeTruthy();
+    const { csrfToken } = (await login.json()) as { csrfToken: string };
+    const resume = await context.put("/api/pause", {
+      data: { paused: false },
+      headers: { "X-CSRF-Token": csrfToken },
+    });
+    expect(resume.ok(), "resume syncing").toBeTruthy();
+    await context.post("/api/logout", {
+      headers: { "X-CSRF-Token": csrfToken },
+    });
+  } finally {
+    await context.dispose();
+  }
+}
+
+/** Waits for fonts to load and every running animation to finish. */
+export async function settle(page: Page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => undefined)),
+    );
+  });
+}

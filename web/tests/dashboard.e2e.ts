@@ -10,8 +10,10 @@ import {
   open,
   password,
   recordFor,
+  resetService,
   resetTraefik,
   signIn,
+  waitForPolls,
   watchConsole,
 } from "./e2e";
 
@@ -20,6 +22,7 @@ let checkConsole: () => void;
 
 test.beforeEach(async ({ page, baseURL }) => {
   await resetTraefik();
+  await resetService(baseURL!);
   await blockOtherOrigins(page, baseURL!);
   checkConsole = watchConsole(page);
 });
@@ -202,7 +205,7 @@ test("follows router changes and leaves Cloudflare alone when Traefik fails", as
 
   await failTraefik(503);
   await expect(page.getByText("Traefik cannot be read")).toBeVisible();
-  await page.waitForTimeout(2500);
+  await waitForPolls(page);
   expect(await hostnames()).toContain("wiki.example.org");
   expect(await recordFor("wiki.example.org")).toBeDefined();
 
@@ -219,7 +222,7 @@ test("pauses syncing, previews the pending change, then applies it on resume", a
   await expect(page.getByText("Syncing paused", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Sync now" })).toBeDisabled();
   await addRouter("10-photos-router", "photos.example.com");
-  await page.waitForTimeout(2500);
+  await waitForPolls(page);
   expect(await hostnames()).not.toContain("photos.example.com");
 
   await open(page, "Activity");
@@ -233,8 +236,9 @@ test("pauses syncing, previews the pending change, then applies it on resume", a
   await expect.poll(hostnames).toContain("photos.example.com");
   await page.getByRole("button", { name: "Sync now" }).click();
   await expect(page.getByText(/already in sync|Sync finished/)).toBeVisible();
+  // The run that applied this test's own change, whatever ran before it.
   await expect(page.getByRole("list", { name: "Sync history" })).toContainText(
-    "Routers changed",
+    "photos.example.com",
   );
 });
 

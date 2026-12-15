@@ -51,6 +51,10 @@ var (
 	cfPangolin       = env("PCT_CF_PANGOLIN", "http://127.0.0.1:18281")
 )
 
+// httpClient gives every request in this test a deadline, so a hung
+// container fails the run quickly instead of holding it until the job ends.
+var httpClient = &http.Client{Timeout: 20 * time.Second}
+
 // api is a small client for Pangolin's external API. It keeps the session
 // cookie itself, because Pangolin marks it Secure and the stack is plain HTTP.
 type api struct {
@@ -84,7 +88,7 @@ func (a *api) call(method, path string, body any) (int, envelope) {
 	if a.cookie != "" {
 		req.Header.Set("Cookie", a.cookie)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		a.t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -98,9 +102,17 @@ func (a *api) call(method, path string, body any) (int, envelope) {
 	if len(cookies) > 0 {
 		a.cookie = strings.Join(cookies, "; ")
 	}
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		a.t.Fatalf("%s %s: reading the answer: %v", method, path, err)
+	}
 	var env envelope
-	_ = json.Unmarshal(raw, &env)
+	if err := json.Unmarshal(raw, &env); err != nil {
+		if resp.StatusCode < 300 {
+			a.t.Fatalf("%s %s: %d with a body that is not JSON: %.200s", method, path, resp.StatusCode, raw)
+		}
+		env = envelope{}
+	}
 	if env.Message == "" && resp.StatusCode >= 400 {
 		env.Message = string(raw)
 	}
@@ -156,7 +168,7 @@ type cfState struct {
 
 func cloudflare(base string) (cfState, error) {
 	var st cfState
-	resp, err := http.Get(base + "/_fake/state")
+	resp, err := httpClient.Get(base + "/_fake/state")
 	if err != nil {
 		return st, err
 	}
@@ -374,14 +386,24 @@ func TestPangolin1283(t *testing.T) {
 			}
 		}
 		// Keep the raw document too, to refresh the recorded fixture.
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, pangolinInternal+"/traefik-config", nil)
-		req.Header.Set("Authorization", "Bearer "+configToken)
-		if resp, err := http.DefaultClient.Do(req); err == nil {
-			var doc any
-			_ = json.NewDecoder(resp.Body).Decode(&doc)
-			resp.Body.Close()
-			saveArtifact(t, "pangolin-traefik-config.json", doc)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pangolinInternal+"/traefik-config", nil)
+		if err != nil {
+			t.Fatal(err)
 		}
+		req.Header.Set("Authorization", "Bearer "+configToken)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("reading the raw traefik-config: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("raw traefik-config: %s", resp.Status)
+		}
+		var doc any
+		if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+			t.Fatalf("raw traefik-config is not JSON: %v", err)
+		}
+		saveArtifact(t, "pangolin-traefik-config.json", doc)
 	})
 
 	check := func(t *testing.T, base string, dashboard bool) {

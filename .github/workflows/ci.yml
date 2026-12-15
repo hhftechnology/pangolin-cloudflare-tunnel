@@ -39,12 +39,22 @@ jobs:
           unformatted=$(gofmt -l .)
           if [[ -n "$unformatted" ]]; then echo "Not gofmt'd: $unformatted"; exit 1; fi
           go vet ./...
+          go vet -tags pangolin ./test/pangolin
+          go vet -tags live ./test/live
           go test -race -shuffle=on -timeout=5m -coverprofile=coverage.out ./...
           go tool cover -func=coverage.out | tail -1
+      - name: Static analysis and known vulnerabilities
+        run: |
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags pangolin ./test/pangolin
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags live ./test/live
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Fuzz
         run: |
           go test -run='^$' -fuzz='^FuzzParseRule$' -fuzztime=30s ./internal/traefik
+          go test -run='^$' -fuzz='^FuzzParsePangolinConfig$' -fuzztime=30s ./internal/traefik
           go test -run='^$' -fuzz='^FuzzDecodeEnvelope$' -fuzztime=30s ./internal/cloudflare
+          go test -run='^$' -fuzz='^FuzzArrange$' -fuzztime=30s ./internal/reconcile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-coverage
@@ -80,10 +90,25 @@ jobs:
         working-directory: web
         run: |
           pnpm exec playwright install --with-deps chromium
-          pnpm run e2e
+          PCT_VIDEO=1 PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/e2e" pnpm run e2e
+      - name: Recorded walkthrough on the fake APIs
+        working-directory: web
+        env:
+          WALKTHROUGH_DWELL_MS: '4000'
+          PCT_OUTPUT_DIR: ${{ runner.temp }}/evidence/walkthrough-fakes
+        run: pnpm run walkthrough
       - name: README screenshots
         working-directory: web
         run: pnpm run screenshots
+      - name: Evidence length
+        if: always()
+        run: ./scripts/evidence-length.sh "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evidence-dashboard
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: screenshots
@@ -123,6 +148,41 @@ jobs:
           mkdir -p "$PCT_ARTIFACTS"
           go vet -tags pangolin ./test/pangolin
           go test -tags pangolin -count=1 -v -timeout=10m ./test/pangolin
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Recorded walkthroughs on the real Pangolin stack
+        working-directory: web
+        env:
+          WALKTHROUGH: '1'
+          WALKTHROUGH_DWELL_MS: '4000'
+          WALKTHROUGH_PANGOLIN_API: http://127.0.0.1:13000/api/v1
+          WALKTHROUGH_PANGOLIN_EMAIL: admin@example.com
+          # The disposable test stack's own placeholders, as in test/pangolin.
+          WALKTHROUGH_PANGOLIN_PASSWORD: 'Test-stack-0nly!'
+          WALKTHROUGH_PANGOLIN_ORG: pct-test
+          E2E_PASSWORD: test-stack-placeholder-password
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+          E2E_BASE_URL=http://127.0.0.1:18480 WALKTHROUGH_LABEL=traefik \
+            PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/walkthrough-traefik" pnpm exec playwright test
+          E2E_BASE_URL=http://127.0.0.1:18490 WALKTHROUGH_LABEL=pangolin \
+            PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/walkthrough-pangolin" pnpm exec playwright test
+      - name: Evidence length
+        if: always()
+        run: ./scripts/evidence-length.sh "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evidence-pangolin-1.28.3
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
       - name: Stack logs
         if: always()
         run: |

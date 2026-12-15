@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/cloudflare"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/traefik"
@@ -339,7 +338,6 @@ type Traefik struct {
 	initial []traefik.Router
 	routers []traefik.Router
 	status  int
-	delay   time.Duration
 }
 
 // NewTraefik returns a fake that serves routers.

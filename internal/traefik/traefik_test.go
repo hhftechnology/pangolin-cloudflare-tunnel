@@ -351,3 +351,30 @@ func TestPangolinWithNoResources(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// Whatever Pangolin answers, the parser either refuses it or returns only
+// routers with a name and a rule. It never returns an empty list for a
+// document it did not understand.
+func FuzzParsePangolinConfig(f *testing.F) {
+	for _, seed := range []string{
+		`{}`, `{"http":{}}`, `{"tcp":{"routers":{}}}`,
+		`{"http":{"routers":{"1-a-router":{"rule":"Host(` + "`a.example.com`" + `)","entryPoints":["websecure"]}}}}`,
+		`{"error":"unavailable"}`, `{"http":null}`, `{"http":{"routers":[]}}`, `[]`, ``, `null`,
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, body []byte) {
+		routers, err := parsePangolinConfig(body)
+		if err != nil {
+			if routers != nil {
+				t.Fatalf("routers %v returned with error %v", routers, err)
+			}
+			return
+		}
+		for name, r := range routers {
+			if name == "" || r.Rule == "" {
+				t.Fatalf("router %q with rule %q accepted from %q", name, r.Rule, body)
+			}
+		}
+	})
+}

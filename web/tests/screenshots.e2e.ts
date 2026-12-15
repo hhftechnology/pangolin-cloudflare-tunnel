@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import {
   blockOtherOrigins,
+  settle,
   hostnames,
   open,
   resetTraefik,
@@ -24,25 +25,37 @@ for (const theme of ["dark", "light"] as const) {
     await expect.poll(hostnames).toContain("grafana.example.com");
     await blockOtherOrigins(page, baseURL!);
     await page.addInitScript((t) => localStorage.setItem("theme", t), theme);
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await signIn(page);
-    // Let the relative times settle and the rings finish animating.
-    await page.waitForTimeout(800);
+    await settle(page);
     for (const [file, tab] of shots) {
       await open(page, tab);
       if (tab === "Activity")
         await page.locator("details summary").first().click();
-      await page.screenshot({ path: `${dir}/${file}.png`, fullPage: true });
+      await settle(page);
+      await page.screenshot({
+        path: `${dir}/${file}.png`,
+        fullPage: true,
+        animations: "disabled",
+      });
       if (tab === "Services") {
         await page
           .getByRole("button", { name: "Edit grafana.example.com" })
           .click();
         await expect(page.getByRole("dialog")).toBeVisible();
-        await page.screenshot({ path: `${dir}/03-edit-hostname.png` });
+        await settle(page);
+        await page.screenshot({
+          path: `${dir}/03-edit-hostname.png`,
+          animations: "disabled",
+        });
         await page.keyboard.press("Escape");
       }
     }
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-    await page.screenshot({ path: `${dir}/06-sign-in.png` });
+    await page.screenshot({
+      path: `${dir}/06-sign-in.png`,
+      animations: "disabled",
+    });
   });
 }

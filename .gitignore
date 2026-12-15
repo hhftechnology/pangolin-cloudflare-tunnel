@@ -17,3 +17,5 @@ bin/
 /pangolin-cloudflare-tunnel
 internal/webui/public/*
 !internal/webui/public/.keep
+test/live/.env
+test/live/work/

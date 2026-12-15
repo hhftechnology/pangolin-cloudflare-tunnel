@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -397,4 +398,47 @@ func TestRefusesBrokenIngress(t *testing.T) {
 	if calls := writes(cf.takeCalls()); len(calls) != 0 {
 		t.Fatalf("changed %v", calls)
 	}
+}
+
+// However routes are mixed, the catch-all stays last, nothing is lost, and
+// a wildcard never comes before a more specific route it would hide.
+func FuzzArrange(f *testing.F) {
+	f.Add("a.example.com,*.example.com,b.apps.example.com,*.apps.example.com", "/admin,,/x,")
+	f.Add("*.example.com,x.example.com", ",")
+	f.Fuzz(func(t *testing.T, hosts, paths string) {
+		hs, ps := strings.Split(hosts, ","), strings.Split(paths, ",")
+		var desired, extra []cloudflare.IngressRule
+		for i, h := range hs {
+			r := cloudflare.IngressRule{Hostname: h, Service: "http://s"}
+			if i < len(ps) {
+				r.Path = ps[i]
+			}
+			if r.Hostname == "" && r.Path == "" {
+				continue // a second catch-all is not a valid input
+			}
+			if i%2 == 0 {
+				desired = append(desired, r)
+			} else {
+				extra = append(extra, r)
+			}
+		}
+		desired = append(desired, cloudflare.IngressRule{Service: "http_status:404"})
+		out := Arrange(desired, extra, nil)
+		if len(out) != len(desired)+len(extra) {
+			t.Fatalf("got %d rules from %d", len(out), len(desired)+len(extra))
+		}
+		if last := out[len(out)-1]; last.Hostname != "" || last.Path != "" {
+			t.Fatalf("last rule %+v", last)
+		}
+		for i, a := range out {
+			if !strings.HasPrefix(a.Hostname, "*.") {
+				continue
+			}
+			for _, b := range out[i+1:] {
+				if b.Hostname != "" && !strings.HasPrefix(b.Hostname, "*.") && strings.HasSuffix(b.Hostname, a.Hostname[1:]) {
+					t.Fatalf("%s comes before %s in %v", a.Hostname, b.Hostname, out)
+				}
+			}
+		}
+	})
 }

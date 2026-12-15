@@ -13,6 +13,7 @@
     "test": "vitest run",
     "e2e": "pnpm run build && playwright test",
     "screenshots": "pnpm run build && SCREENSHOTS=1 playwright test",
+    "walkthrough": "pnpm run build && WALKTHROUGH=1 WALKTHROUGH_FAKES=1 playwright test",
     "format": "prettier --write src tests",
     "format:check": "prettier --check src tests"
   },

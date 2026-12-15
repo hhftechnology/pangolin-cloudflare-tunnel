@@ -37,11 +37,20 @@ const env = {
   LOG_LEVEL: "warn",
 };
 
+// PCT_VIDEO=1 records a video and a trace of every test, kept as evidence
+// that each step works. WALKTHROUGH=1 runs the recorded tour in
+// tests/walkthrough.e2e.ts instead of the test suite.
+const video = process.env.PCT_VIDEO === "1" || !!process.env.WALKTHROUGH;
+const size = { width: 1366, height: 850 };
+
 export default defineConfig({
   testDir: "tests",
   testMatch: process.env.SCREENSHOTS
     ? "**/screenshots.e2e.ts"
-    : "**/dashboard.e2e.ts",
+    : process.env.WALKTHROUGH
+      ? "**/walkthrough.e2e.ts"
+      : "**/dashboard.e2e.ts",
+  outputDir: process.env.PCT_OUTPUT_DIR ?? "test-results",
   workers: 1,
   fullyParallel: false,
   timeout: 60_000,
@@ -53,9 +62,9 @@ export default defineConfig({
       executablePath: process.env.PCT_CHROME_PATH || undefined,
     },
     serviceWorkers: "block",
-    viewport: { width: 1366, height: 850 },
-    trace: process.env.CI ? "retain-on-failure" : "off",
-    video: "off",
+    viewport: size,
+    trace: video ? "on" : process.env.CI ? "retain-on-failure" : "off",
+    video: video ? { mode: "on", size } : "off",
     screenshot: "off",
   },
   webServer: external

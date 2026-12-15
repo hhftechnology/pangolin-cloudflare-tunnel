@@ -1,0 +1,103 @@
+# A live test on a server of your own: a real Pangolin 1.28.3 stack and this
+# service, writing to your real Cloudflare account under one test subdomain.
+# Don't start it by hand; run.sh creates a throwaway tunnel first, fills in
+# work/ and removes everything again afterwards. See "Live test on your own
+# server" in the README.
+#
+# The Cloudflare token reaches the service as a file (a compose secret), not
+# as an environment variable, so docker inspect doesn't show it. No port is
+# published beyond loopback.
+name: pct-live-test
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  pangolin:
+    image: docker.io/fosrl/pangolin:1.28.3
+    environment:
+      PANGOLIN_SETUP_TOKEN: ${PCT_LIVE_SETUP_TOKEN:?run.sh sets this}
+    volumes:
+      - ./work/pangolin/config.yml:/app/config/config.yml:ro
+      - pangolin-db:/app/config/db
+    ports:
+      - 127.0.0.1:14000:3000
+      - 127.0.0.1:14001:3001
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  gerbil:
+    image: docker.io/fosrl/gerbil:1.6.1
+    depends_on:
+      pangolin:
+        condition: service_healthy
+    command:
+      - --reachableAt=http://gerbil:3004
+      - --generateAndSaveKeyTo=/var/config/key
+      - --remoteConfig=http://pangolin:3001/api/v1/
+    volumes:
+      - gerbil-config:/var/config
+    cap_add: [NET_ADMIN, SYS_MODULE]
+
+  traefik:
+    image: docker.io/traefik:v3.7.20
+    network_mode: service:gerbil
+    depends_on:
+      pangolin:
+        condition: service_healthy
+      gerbil:
+        condition: service_started
+    command: [--configFile=/etc/traefik/traefik_config.yml]
+    volumes:
+      - ./work/traefik:/etc/traefik:ro
+      - traefik-acme:/letsencrypt
+
+  tunnel:
+    <<: *hardened
+    build: { context: ../.., args: { VERSION: live-test } }
+    depends_on:
+      pangolin:
+        condition: service_healthy
+    secrets: [cloudflare_token, dashboard_password, pangolin_config_token]
+    environment:
+      CLOUDFLARE_API_TOKEN_FILE: /run/secrets/cloudflare_token
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:?set it in test/live/.env}
+      CLOUDFLARE_TUNNEL_ID: ${PCT_LIVE_TUNNEL_ID:?run.sh sets this}
+      CLOUDFLARE_ZONE_IDS: ${CLOUDFLARE_ZONE_ID:?set it in test/live/.env}
+      DOMAIN_NAMES: ${LIVE_TEST_DOMAIN:?set it in test/live/.env}
+      PANGOLIN_API_ENDPOINT: http://pangolin:3001/api/v1
+      PANGOLIN_API_TOKEN_FILE: /run/secrets/pangolin_config_token
+      TRAEFIK_SERVICE_ENDPOINT: https://gerbil:443
+      # Never replace a record someone else made, and remove only records
+      # that point at the throwaway tunnel.
+      DNS_OVERWRITE: "false"
+      ENABLE_DNS_CLEANUP: "true"
+      POLL_INTERVAL: 3s
+      DASHBOARD_PASSWORD_FILE: /run/secrets/dashboard_password
+    ports:
+      # The dashboard, for watching the run: ssh -L 18580:127.0.0.1:18580
+      - 127.0.0.1:18580:8080
+    tmpfs:
+      - "/data:uid=65532,gid=65532,mode=0700"
+
+secrets:
+  cloudflare_token:
+    file: ./work/secrets/cloudflare_token
+  dashboard_password:
+    file: ./work/secrets/dashboard_password
+  pangolin_config_token:
+    file: ./work/secrets/pangolin_config_token
+
+volumes:
+  pangolin-db:
+  gerbil-config:
+  traefik-acme:
+
+networks:
+  default:
+    name: pct-live-test
