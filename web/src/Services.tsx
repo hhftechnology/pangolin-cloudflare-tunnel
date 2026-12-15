@@ -1,10 +1,10 @@
 import { useState } from "react";
 import {
-  KeyRound,
   LayoutDashboard,
   Pencil,
   Plus,
   RotateCcw,
+  Route,
   Search,
   Trash2,
 } from "lucide-react";
@@ -42,6 +42,9 @@ export function Services({ ui }: { ui: Ui }) {
   const [filter, setFilter] = useState<Filter>("all");
   const hosts = ui.state.status.hosts;
   const shown = filterHosts(hosts, filter, search);
+  const showsPangolinMiddleware = shown.some(
+    (h) => h.protected || h.protectedPartly,
+  );
   const rules = ui.state.rules ?? [];
 
   function addRule() {
@@ -93,6 +96,13 @@ export function Services({ ui }: { ui: Ui }) {
         ))}
       </div>
 
+      {showsPangolinMiddleware && (
+        <p className="subtle small">
+          Pangolin middleware badges show router configuration. The dashboard
+          cannot confirm that sign-in is required.
+        </p>
+      )}
+
       {hosts.length === 0 && rules.length === 0 ? (
         <Empty title="No hostnames yet">
           <p>
@@ -142,14 +152,11 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
           <Badge color={h.source === "manual" ? "violet" : "blue"}>
             {sourceLabel[h.source]}
           </Badge>
-          {h.protected && (
-            <Badge color="teal" startIcon={KeyRound}>
-              Pangolin auth
-            </Badge>
-          )}
-          {h.protectedPartly && (
-            <Badge color="amber" startIcon={KeyRound}>
-              Pangolin auth on some paths
+          {(h.protected || h.protectedPartly) && (
+            <Badge color="neutral" startIcon={Route}>
+              {h.protectedPartly
+                ? "Pangolin middleware on some paths"
+                : "Pangolin middleware"}
             </Badge>
           )}
           {h.pangolinUI && (

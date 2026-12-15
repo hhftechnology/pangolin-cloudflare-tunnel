@@ -481,6 +481,7 @@ it("shows a hostname as live only once Cloudflare has its route", async () => {
       reason: "Syncing is paused",
     }),
     host({ hostname: "mixed.example.com", protectedPartly: true }),
+    host({ hostname: "badger.example.com", protected: true }),
   ];
   setup({ state: s });
   const list = await screen.findByRole("region", { name: "Hostnames" });
@@ -494,11 +495,17 @@ it("shows a hostname as live only once Cloudflare has its route", async () => {
   ).toBeDefined();
   expect(within(row("old.example.com")).getByText("Removing")).toBeDefined();
   expect(
-    within(row("mixed.example.com")).getByText("Pangolin auth on some paths"),
+    within(row("mixed.example.com")).getByText(
+      "Pangolin middleware on some paths",
+    ),
   ).toBeDefined();
   expect(
-    within(row("mixed.example.com")).queryByText("Pangolin auth"),
-  ).toBeNull();
+    within(row("badger.example.com")).getByText("Pangolin middleware"),
+  ).toBeDefined();
+  expect(within(list).queryByText(/Pangolin auth/)).toBeNull();
+  expect(
+    screen.getByText(/cannot confirm that sign-in is required/),
+  ).toBeDefined();
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "Needs attention" }));
@@ -507,7 +514,7 @@ it("shows a hostname as live only once Cloudflare has its route", async () => {
     .setup()
     .click(screen.getByRole("button", { name: "Dashboard" }));
   expect(
-    await screen.findByRole("img", { name: "1 of 4 hostnames published" }),
+    await screen.findByRole("img", { name: "2 of 5 hostnames published" }),
   ).toBeDefined();
 });
 

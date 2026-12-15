@@ -44,6 +44,7 @@ export type Host = {
   reason?: string;
   noTLSVerify: boolean;
   http2Origin: boolean;
+  // Detected Badger middleware wiring, not verified enforcement of sign-in.
   protected: boolean;
   protectedPartly?: boolean;
   route?: RouteState;
