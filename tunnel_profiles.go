@@ -26,16 +26,17 @@ type tunnelRuntime struct {
 	done   chan struct{}
 }
 type tunnelDirectory struct {
-	mu       sync.RWMutex
-	registry *profiles.Store
-	base     *config.Config
-	source   reconcile.RouterSource
-	log      *slog.Logger
-	legacy   *profiles.Profile
-	runtimes map[string]*tunnelRuntime
-	ctx      context.Context
-	wg       sync.WaitGroup
-	stopping bool
+	mu             sync.RWMutex
+	registry       *profiles.Store
+	base           *config.Config
+	source         reconcile.RouterSource
+	log            *slog.Logger
+	legacy         *profiles.Profile
+	runtimes       map[string]*tunnelRuntime
+	ctx            context.Context
+	wg             sync.WaitGroup
+	stopping       bool
+	trafficChanged func()
 }
 
 func makeTunnelEngine(cfg *config.Config, src reconcile.RouterSource, st *store.Store, log *slog.Logger) (*reconcile.Engine, *cloudflare.Client) {
@@ -59,7 +60,7 @@ func newTunnelDirectory(ctx context.Context, base *config.Config, source reconci
 	if base.HasLegacyTunnel() {
 		p := profiles.Profile{ID: "default", Label: "Environment tunnel", AccountID: base.CloudflareAccountID,
 			TunnelID: base.CloudflareTunnelID, Token: base.CloudflareToken, AccessTeam: base.AccessTeam,
-			AccessToken: base.AccessToken, Active: true}
+			AccessToken: base.AccessToken, AnalyticsToken: base.AnalyticsToken, Active: true}
 		for _, z := range base.Zones {
 			p.Zones = append(p.Zones, profiles.Zone{ID: z.ID, Domain: z.Domain})
 		}
@@ -83,6 +84,7 @@ func (d *tunnelDirectory) build(p profiles.Profile, st *store.Store) (*tunnelRun
 	cfg := *d.base
 	cfg.CloudflareToken, cfg.CloudflareAccountID, cfg.CloudflareTunnelID = p.Token, p.AccountID, p.TunnelID
 	cfg.AccessToken, cfg.AccessTeam = p.AccessToken, p.AccessTeam
+	cfg.AnalyticsToken = p.AnalyticsToken
 	cfg.CloudflareAPIBase = config.DefaultCloudflareAPI
 	cfg.TunnelProfilesKey = nil
 	cfg.Zones = make([]config.Zone, 0, len(p.Zones))
@@ -116,6 +118,7 @@ func (d *tunnelDirectory) build(p profiles.Profile, st *store.Store) (*tunnelRun
 			return nil, errors.New("the tunnel profile needs writable persistent state")
 		}
 	}
+	st.SetManagedChangeHook(d.trafficChanged)
 	e, cf := makeTunnelEngine(&cfg, d.source, st, d.log.With("profile", p.ID))
 	return &tunnelRuntime{cfg: &cfg, state: st, engine: e, cloud: cf}, nil
 }
@@ -173,6 +176,7 @@ func (d *tunnelDirectory) Create(input profiles.Profile) (server.ProfileView, er
 	if err != nil {
 		return server.ProfileView{}, err
 	}
+	d.invalidateTraffic()
 	rt, err := d.build(p, nil)
 	if err != nil {
 		return server.ProfileView{}, errors.New("profile is saved inactive; writable profile state must be restored before activation")
@@ -201,6 +205,9 @@ func (d *tunnelDirectory) Update(id string, edit server.ProfileEdit) (server.Pro
 		if edit.Token != "" {
 			p.Token = edit.Token
 		}
+		if edit.AnalyticsToken != "" {
+			p.AnalyticsToken = edit.AnalyticsToken
+		}
 		if edit.AccessToken != "" {
 			p.AccessToken, p.AccessTeam = edit.AccessToken, edit.AccessTeam
 		}
@@ -209,6 +216,7 @@ func (d *tunnelDirectory) Update(id string, edit server.ProfileEdit) (server.Pro
 	if err != nil {
 		return server.ProfileView{}, err
 	}
+	d.invalidateTraffic()
 	if changing || d.runtimes[id] == nil {
 		var st *store.Store
 		if rt := d.runtimes[id]; rt != nil {
@@ -264,6 +272,7 @@ func (d *tunnelDirectory) SetActive(ctx context.Context, id string, active bool)
 	if err != nil {
 		return server.ProfileView{}, err
 	}
+	d.invalidateTraffic()
 	if active {
 		d.start(rt)
 	} else if rt.cancel != nil {
@@ -272,6 +281,12 @@ func (d *tunnelDirectory) SetActive(ctx context.Context, id string, active bool)
 		rt.cancel = nil
 	}
 	return server.ProfileInfo(next), nil
+}
+
+func (d *tunnelDirectory) invalidateTraffic() {
+	if d.trafficChanged != nil {
+		d.trafficChanged()
+	}
 }
 
 func verifyActivation(ctx context.Context, rt *tunnelRuntime) error {

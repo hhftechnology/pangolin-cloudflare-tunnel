@@ -20,6 +20,7 @@ import (
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/server"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/store"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/traefik"
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/traffic"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/updates"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/webui"
 )
@@ -127,6 +128,20 @@ func run(ctx context.Context, logOut io.Writer) error {
 		checker = updates.New(Version)
 		opt.Updates = checker.Status
 	}
+	var analytics *traffic.Collector
+	if cfg.Dashboard.Auth == config.AuthPassword && cfg.Dashboard.Password != "" {
+		analytics = traffic.New(traffic.NewGraphQL(), func() []traffic.Scope {
+			return trafficScopes(cfg, st, directory)
+		})
+		st.SetManagedChangeHook(analytics.Invalidate)
+		if directory != nil {
+			directory.trafficChanged = analytics.Invalidate
+			for _, rt := range directory.runtimes {
+				rt.state.SetManagedChangeHook(analytics.Invalidate)
+			}
+		}
+		opt.Traffic = analytics
+	}
 	handler := server.New(opt)
 	srv := &http.Server{
 		Addr:              cfg.Dashboard.Addr,
@@ -153,6 +168,13 @@ func run(ctx context.Context, logOut io.Writer) error {
 	if checker != nil {
 		go checker.Run(ctx)
 	}
+	trafficDone := make(chan struct{})
+	go func() {
+		defer close(trafficDone)
+		if analytics != nil {
+			analytics.Run(ctx)
+		}
+	}()
 	if directory != nil {
 		directory.startSaved()
 	}
@@ -180,6 +202,7 @@ func run(ctx context.Context, logOut io.Writer) error {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	<-done
+	<-trafficDone
 	if directory != nil {
 		directory.waitForShutdown()
 	}

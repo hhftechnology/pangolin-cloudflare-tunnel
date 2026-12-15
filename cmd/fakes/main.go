@@ -37,6 +37,14 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	go serve(*cfAddr, cf)
+	// The real production binary has no GraphQL URL override; tests inject
+	// this endpoint explicitly, never via a dashboard configuration.
+	analytics := &fakes.GraphQL{Zones: map[string][]fakes.GraphRequest{
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {}, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {},
+	}}
+	mux := http.NewServeMux()
+	mux.Handle("/client/v4/graphql", analytics)
+	mux.Handle("/", cf)
+	go serve(*cfAddr, mux)
 	serve(*trAddr, tr)
 }

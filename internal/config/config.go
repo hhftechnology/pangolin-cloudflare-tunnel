@@ -33,6 +33,7 @@ type Config struct {
 	CloudflareAccountID   string
 	CloudflareTunnelID    string
 	CloudflareAPIBase     string
+	AnalyticsToken        string
 	AccessToken           string
 	AccessTeam            string
 	Zones                 []Zone
@@ -115,6 +116,7 @@ func LoadFrom(src Source) (*Config, error) {
 	l := loader{src: src}
 	cfg := &Config{
 		CloudflareToken:        l.secret("CLOUDFLARE_API_TOKEN"),
+		AnalyticsToken:         l.secret("CLOUDFLARE_ANALYTICS_TOKEN"),
 		AccessToken:            l.secret("CLOUDFLARE_ACCESS_API_TOKEN"),
 		AccessTeam:             l.str("CLOUDFLARE_ACCESS_TEAM"),
 		CloudflareAccountID:    l.str("CLOUDFLARE_ACCOUNT_ID"),
@@ -390,6 +392,14 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s %w", name, err)
 		}
 	}
+	if c.AnalyticsToken != "" {
+		if !ValidAnalyticsToken(c.AnalyticsToken) || c.AnalyticsToken == c.CloudflareToken || c.AnalyticsToken == c.AccessToken {
+			return errors.New("CLOUDFLARE_ANALYTICS_TOKEN must be a separate, valid Analytics Read token")
+		}
+		if profileOnly || c.Dashboard.Auth != AuthPassword || c.Dashboard.Password == "" || c.CloudflareAPIBase != DefaultCloudflareAPI {
+			return errors.New("environment analytics needs an environment tunnel, the official Cloudflare API, and a password-protected dashboard")
+		}
+	}
 	if c.AccessToken != "" || c.AccessTeam != "" {
 		if !c.AccessEnabled() {
 			return errors.New("configuration for Cloudflare Access needs the official Cloudflare API, separate Access token, team slug, and password-protected dashboard")
@@ -408,6 +418,19 @@ func (c *Config) Validate() error {
 		return errors.New("DASHBOARD_ADDR must look like :8080 or 127.0.0.1:8080")
 	}
 	return nil
+}
+
+// ValidAnalyticsToken bounds a token before using it as an Authorization value.
+func ValidAnalyticsToken(value string) bool {
+	if value == "" || len(value) > 4096 {
+		return false
+	}
+	for i := range len(value) {
+		if value[i] < '!' || value[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func checkURL(raw string) error {

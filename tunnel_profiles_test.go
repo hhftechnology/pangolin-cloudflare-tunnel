@@ -140,6 +140,10 @@ func TestProfileActivationValidatesBeforeAWorkerCanWrite(t *testing.T) {
 	if _, err := d.Update(view.ID, server.ProfileEdit{Token: "replacement-fixture"}); err == nil {
 		t.Fatal("live replacement should require deactivation")
 	}
+	if changed, err := d.Update(view.ID, server.ProfileEdit{AnalyticsToken: "fixture-analytics-only"}); err != nil ||
+		!changed.Active || !changed.HasAnalyticsToken || d.runtimes[view.ID] != rt {
+		t.Fatalf("analytics rotation should not restart or replace the active tunnel: %v", err)
+	}
 	if v, err := d.SetActive(ctx, view.ID, false); err != nil || v.Active {
 		t.Fatalf("profile not deactivated: %v", err)
 	}

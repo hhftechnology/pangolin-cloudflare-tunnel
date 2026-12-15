@@ -47,6 +47,7 @@ type Options struct {
 	Version  string
 	Profiles ProfileDirectory
 	Updates  func() updates.Status
+	Traffic  TrafficSnapshots
 	Now      func() time.Time
 }
 
@@ -88,6 +89,8 @@ func New(opt Options) *Server {
 	s.mux.Handle("POST /api/profiles/{id}/activate", s.private(s.activateProfile))
 	s.mux.Handle("POST /api/profiles/{id}/deactivate", s.private(s.deactivateProfile))
 	s.mux.Handle("GET /api/updates", s.private(s.updates))
+	s.mux.Handle("GET /api/traffic", s.private(s.trafficTree))
+	s.mux.Handle("GET /api/traffic/series", s.private(s.trafficSeries))
 	s.mux.Handle("GET /api/state", s.private(s.state))
 	s.mux.Handle("GET /api/plan", s.private(s.plan))
 	s.mux.Handle("POST /api/sync", s.private(s.sync))

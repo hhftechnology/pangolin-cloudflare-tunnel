@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,7 +98,10 @@ type State struct {
 	// tunnel. A route for any other hostname that does not point at
 	// Traefik was added outside this service and is left alone.
 	Managed []string `json:"managed"`
-	History []Run    `json:"history"`
+	// ManagedSince starts at confirmed ownership, never before an upgrade
+	// whose older state did not track ownership dates.
+	ManagedSince map[string]time.Time `json:"managedSince,omitempty"`
+	History      []Run                `json:"history"`
 }
 
 // Store is safe for concurrent use.
@@ -107,7 +111,8 @@ type Store struct {
 	state State
 	// persistent is false when the data directory is not writable. Changes
 	// then last until the process stops.
-	persistent bool
+	persistent     bool
+	managedChanged func()
 }
 
 // Open loads the state from dir. A missing file starts empty. An invalid
@@ -202,6 +207,35 @@ func normalize(st State) State {
 	return st
 }
 
+// TrackManaged records confirmed ownership, preserving uninterrupted dates.
+func (st *State) TrackManaged(hosts []string, now time.Time) {
+	next := make(map[string]time.Time, len(hosts))
+	for _, host := range hosts {
+		prior := st.ManagedSince[host]
+		if prior.IsZero() {
+			prior = now.UTC()
+		}
+		next[host] = prior
+	}
+	st.Managed = slices.Clone(hosts)
+	st.ManagedSince = next
+}
+
+// ManagedOwnership returns only the attribution ledger, without cloning history.
+func (s *Store) ManagedOwnership() map[string]time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.state.ManagedSince)
+}
+
+// SetManagedChangeHook registers a nonblocking snapshot invalidation callback.
+// The callback must not call any store method.
+func (s *Store) SetManagedChangeHook(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.managedChanged = fn
+}
+
 // Persistent reports whether changes are written to disk.
 func (s *Store) Persistent() bool {
 	s.mu.RLock()
@@ -233,12 +267,23 @@ func (s *Store) Update(fn func(*State) error) error {
 		return err
 	}
 	next = normalize(next)
+	if !slices.Equal(next.Managed, s.state.Managed) {
+		known := make(map[string]bool, len(next.Managed))
+		for _, host := range next.Managed {
+			known[host] = true
+		}
+		maps.DeleteFunc(next.ManagedSince, func(host string, _ time.Time) bool { return !known[host] })
+	}
 	if s.persistent {
 		if err := write(s.path, next); err != nil {
 			return err
 		}
 	}
+	changed := !maps.Equal(next.ManagedSince, s.state.ManagedSince)
 	s.state = next
+	if changed && s.managedChanged != nil {
+		s.managedChanged()
+	}
 	return nil
 }
 

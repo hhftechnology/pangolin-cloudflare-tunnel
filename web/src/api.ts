@@ -1,3 +1,10 @@
+import type {
+  Conditional,
+  TrafficSeries,
+  TrafficTree,
+  TrafficWindow,
+} from "./traffic";
+
 // Types mirror the Go API in internal/server and internal/reconcile.
 
 export type ReleaseNotice = { version: string; url: string };
@@ -132,6 +139,7 @@ export type TunnelProfile = {
   accessTeam?: string;
   hasToken: boolean;
   hasAccessToken: boolean;
+  hasAnalyticsToken?: boolean;
   active: boolean;
   legacy?: boolean;
 };
@@ -143,6 +151,7 @@ export type ProfileUpdate = {
   token?: string;
   accessTeam?: string;
   accessToken?: string;
+  analyticsToken?: string;
 };
 
 export type ProfileCreate = ProfileUpdate & {
@@ -243,12 +252,13 @@ export function client(
   onExpire?: () => void,
   profileId?: string,
 ) {
-  async function request<T>(
+  async function requestRaw(
     method: Method,
     path: string,
     body?: unknown,
     signal?: AbortSignal,
-  ): Promise<T> {
+    etag?: string,
+  ): Promise<Response> {
     let response: Response;
     try {
       response = await fetch("/api" + path, {
@@ -259,11 +269,14 @@ export function client(
         headers: {
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           ...(csrf && method !== "GET" ? { "X-CSRF-Token": csrf } : {}),
+          ...(etag ? { "If-None-Match": etag } : {}),
           ...(profileId &&
           path !== "/session" &&
           path !== "/login" &&
           path !== "/logout" &&
           path !== "/updates" &&
+          !path.startsWith("/traffic?") &&
+          !path.startsWith("/traffic/") &&
           path !== "/profiles" &&
           !path.startsWith("/profiles/")
             ? { "X-PCT-Profile": profileId }
@@ -281,7 +294,7 @@ export function client(
     }
     signal?.throwIfAborted();
     if (response.status === 401 && csrf) onExpire?.();
-    if (!response.ok) {
+    if (!response.ok && response.status !== 304) {
       const message = await response.json().catch(() => null);
       throw new ApiError(
         message?.error ||
@@ -289,13 +302,52 @@ export function client(
         response.status,
       );
     }
+    return response;
+  }
+  async function request<T>(
+    method: Method,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const response = await requestRaw(method, path, body, signal);
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
+  }
+  async function conditional<T>(
+    path: string,
+    etag?: string,
+    signal?: AbortSignal,
+  ): Promise<Conditional<T>> {
+    const response = await requestRaw("GET", path, undefined, signal, etag);
+    return {
+      etag:
+        response.headers.get("ETag") ??
+        (response.status === 304 ? etag : undefined),
+      value: response.status === 304 ? null : ((await response.json()) as T),
+    };
   }
   const host = (name: string) => "/hosts/" + encodeURIComponent(name);
   const rule = (id: string) => "/rules/" + encodeURIComponent(id);
   const profile = (id: string) => "/profiles/" + encodeURIComponent(id);
   return {
+    traffic: (window: TrafficWindow, etag?: string, signal?: AbortSignal) =>
+      conditional<TrafficTree>(
+        "/traffic?" + new URLSearchParams({ window }),
+        etag,
+        signal,
+      ),
+    trafficSeries: (
+      window: TrafficWindow,
+      node: string,
+      etag?: string,
+      signal?: AbortSignal,
+    ) =>
+      conditional<TrafficSeries>(
+        "/traffic/series?" + new URLSearchParams({ window, node }),
+        etag,
+        signal,
+      ),
     profiles: (signal?: AbortSignal) =>
       request<TunnelProfiles>("GET", "/profiles", undefined, signal),
     createProfile: (input: ProfileCreate) =>

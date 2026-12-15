@@ -9,6 +9,7 @@ import {
 import {
   Activity as ActivityIcon,
   Boxes,
+  ChartNoAxesCombined,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -40,6 +41,7 @@ import {
 } from "./ui";
 import { Overview, ProjectLinks, Footer } from "./Overview";
 import { Services } from "./Services";
+import { Traffic } from "./Traffic";
 import { Activity } from "./Activity";
 import { Settings } from "./Settings";
 import { ManagerUpdate, useUpdates } from "./UpdateNotice";
@@ -134,6 +136,7 @@ export function SignIn({ done }: { done: (s: Session) => void }) {
 const tabs = {
   Dashboard: LayoutDashboard,
   Services: Boxes,
+  Traffic: ChartNoAxesCombined,
   Activity: ActivityIcon,
   Settings: SettingsIcon,
 };
@@ -265,6 +268,7 @@ function Dashboard({
   const [state, setState] = useState<State>();
   const updates = useUpdates(api);
   const [page, setPage] = useState<Page>(initialPage);
+  const isTraffic = page === "Traffic";
   const [collapsed, setCollapsed] = useState(false);
   const [modal, setModal] = useState<Modal>();
   const modalId = useRef(0);
@@ -308,13 +312,13 @@ function Dashboard({
   // Poll again a few seconds after the last answer, never on a fixed beat,
   // so a slow service is never sent a second request while one is waiting.
   useEffect(() => {
-    if (modal || !profileId) return;
+    if (modal || !profileId || isTraffic) return;
     const stop = startPolling(refresh, POLL_INTERVAL);
     return () => {
       stop();
       inflight.current?.abort();
     };
-  }, [refresh, modal, profileId]);
+  }, [refresh, modal, profileId, isTraffic]);
 
   const close = () => setModal(undefined);
   const closeModal = (id: number) =>
@@ -418,63 +422,69 @@ function Dashboard({
           <header className="bar">
             <div className="line">
               <h1>{page}</h1>
-              {profiles && profileId && !canWrite && (
+              {!isTraffic && profiles && profileId && !canWrite && (
                 <StatusBadge tone="wait">Inactive profile</StatusBadge>
               )}
-              {paused && canWrite && (
+              {!isTraffic && paused && canWrite && (
                 <StatusBadge tone="wait">Syncing paused</StatusBadge>
               )}
             </div>
             <div className="line tight tools">
-              {profiles &&
-                profileId &&
-                (profiles.enabled || profiles.profiles.length > 1) && (
-                  <ProfilePicker
-                    profiles={profiles.profiles}
-                    selected={profileId}
-                    disabled={busy || !!modal}
-                    onSelect={onSelectProfile}
+              {!isTraffic && (
+                <>
+                  {profiles &&
+                    profileId &&
+                    (profiles.enabled || profiles.profiles.length > 1) && (
+                      <ProfilePicker
+                        profiles={profiles.profiles}
+                        selected={profileId}
+                        disabled={busy || !!modal}
+                        onSelect={onSelectProfile}
+                      />
+                    )}
+                  <Button
+                    appearance="ghost"
+                    aria-label="Refresh"
+                    startIcon={RefreshCw}
+                    onClick={() =>
+                      void (profileId ? refresh() : reloadProfiles())
+                    }
                   />
-                )}
-              <Button
-                appearance="ghost"
-                aria-label="Refresh"
-                startIcon={RefreshCw}
-                onClick={() => void (profileId ? refresh() : reloadProfiles())}
-              />
-              <Button
-                appearance="secondary"
-                startIcon={paused ? Play : Pause}
-                disabled={busy || !state || !canWrite}
-                onClick={() =>
-                  act(async () => {
-                    await api.pause(!paused);
-                    return paused
-                      ? "Syncing resumed."
-                      : "Syncing paused. Cloudflare stays as it is until you resume.";
-                  })
-                }
-              >
-                {paused ? "Resume" : "Pause"}
-              </Button>
-              <Button
-                startIcon={RefreshCw}
-                disabled={busy || paused || !state || !canWrite}
-                onClick={() =>
-                  act(async () => {
-                    const run = await api.sync();
-                    return run.result === "unchanged"
-                      ? "Everything is already in sync."
-                      : run.result === "success"
-                        ? "Sync finished."
-                        : run.result === "dry-run"
-                          ? "Dry run finished. Nothing was changed. See Activity."
-                          : "Sync finished with errors. See Activity.";
-                  })
-                }
-              >
-                {busy ? "Syncing…" : "Sync now"}
-              </Button>
+                  <Button
+                    appearance="secondary"
+                    startIcon={paused ? Play : Pause}
+                    disabled={busy || !state || !canWrite}
+                    onClick={() =>
+                      act(async () => {
+                        await api.pause(!paused);
+                        return paused
+                          ? "Syncing resumed."
+                          : "Syncing paused. Cloudflare stays as it is until you resume.";
+                      })
+                    }
+                  >
+                    {paused ? "Resume" : "Pause"}
+                  </Button>
+                  <Button
+                    startIcon={RefreshCw}
+                    disabled={busy || paused || !state || !canWrite}
+                    onClick={() =>
+                      act(async () => {
+                        const run = await api.sync();
+                        return run.result === "unchanged"
+                          ? "Everything is already in sync."
+                          : run.result === "success"
+                            ? "Sync finished."
+                            : run.result === "dry-run"
+                              ? "Dry run finished. Nothing was changed. See Activity."
+                              : "Sync finished with errors. See Activity.";
+                      })
+                    }
+                  >
+                    {busy ? "Syncing…" : "Sync now"}
+                  </Button>
+                </>
+              )}
               {session.authMode === "password" && (
                 <Button
                   appearance="ghost"
@@ -488,14 +498,14 @@ function Dashboard({
           </header>
           <main className="stack">
             <ManagerUpdate release={updates?.manager} />
-            {error && (
+            {!isTraffic && error && (
               <Banner
                 type="danger"
                 title={error}
                 onDismiss={() => setError("")}
               />
             )}
-            {notice && (
+            {!isTraffic && notice && (
               <Banner
                 type="success"
                 title={notice}
@@ -510,7 +520,7 @@ function Dashboard({
                 show={showScoped}
               />
             )}
-            {profileId && !canWrite && page !== "Settings" && (
+            {profileId && !canWrite && page !== "Settings" && !isTraffic && (
               <Banner
                 type="info"
                 title="This profile is inactive. Preview changes in Activity, then activate it from Settings when ready."
@@ -530,7 +540,9 @@ function Dashboard({
                 }
               />
             )}
-            {ui ? (
+            {isTraffic ? (
+              <Traffic api={managementApi} />
+            ) : ui ? (
               <Page page={page} ui={ui} />
             ) : (
               !error &&

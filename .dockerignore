@@ -3,6 +3,7 @@
 !go.mod
 !main.go
 !tunnel_profiles.go
+!traffic_runtime.go
 !internal/
 !internal/**
 !cmd/

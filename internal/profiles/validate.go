@@ -50,6 +50,9 @@ func normalize(p Profile) (Profile, error) {
 			return Profile{}, errors.New("configuration for Cloudflare Access requires a separate API token")
 		}
 	}
+	if p.AnalyticsToken != "" && (!validToken(p.AnalyticsToken) || p.AnalyticsToken == p.Token || p.AnalyticsToken == p.AccessToken) {
+		return Profile{}, errors.New("configuration for analytics requires a separate valid Analytics Read token")
+	}
 	if len(p.Zones) == 0 || len(p.Zones) > maxZones {
 		return Profile{}, errors.New("invalid number of DNS domains")
 	}

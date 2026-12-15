@@ -185,6 +185,10 @@ export function Profiles({
                 <dt>Access API token</dt>
                 <dd>{p.hasAccessToken ? "Configured" : "Not configured"}</dd>
               </div>
+              <div>
+                <dt>Analytics token (read-only)</dt>
+                <dd>{p.hasAnalyticsToken ? "Configured" : "Not configured"}</dd>
+              </div>
               {p.accessTeam && (
                 <div>
                   <dt>Access team</dt>
@@ -224,6 +228,8 @@ function ProfileEditor({
         const token = field(data, "token");
         const accessToken = field(data, "accessToken");
         const accessTeam = field(data, "accessTeam");
+        const analyticsToken = field(data, "analyticsToken");
+        if (analyticsToken) input.analyticsToken = analyticsToken;
         if (token) input.token = token;
         if (accessToken || accessTeam) {
           if (!accessToken || !accessTeam)
@@ -264,7 +270,7 @@ function ProfileEditor({
         <p className="subtle small">
           Account, tunnel, and zones cannot be changed.{" "}
           {profile.active
-            ? "Deactivate the profile before replacing credentials."
+            ? "Deactivate the profile before replacing Tunnel/DNS or Access credentials."
             : "Leave replacement fields blank to keep the current credentials."}
         </p>
       ) : (
@@ -326,6 +332,18 @@ function ProfileEditor({
           </fieldset>
         </>
       )}
+      <TextField
+        label="Analytics token (read-only)"
+        name="analyticsToken"
+        type="password"
+        autoComplete="new-password"
+        hint={
+          profile?.hasAnalyticsToken
+            ? "Configured. Leave blank to keep it."
+            : "Optional. Use a separate Cloudflare Zone Analytics Read token."
+        }
+        maxLength={4096}
+      />
       {credentialsEditable && (
         <>
           <TextField

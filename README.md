@@ -105,6 +105,13 @@ Turn a hostname off to take it and its DNS record off Cloudflare without touchin
 
 **Add hostname** publishes something that isn't behind Pangolin, such as `http://192.168.1.10:5000`. The service can use `http`, `https`, `tcp`, `ssh`, `rdp` or `smb`. A hostname you add here takes over from a Traefik router with the same name.
 
+### Traffic
+
+See requests, response bytes and recent rates by tunnel, domain and hostname.
+These are **Cloudflare edge** figures, not confirmed origin or live connection
+counts. Enable them per profile with a separate read-only Cloudflare token.
+See [setup, scope, and measurement limits](docs/traffic.md).
+
 ### Activity
 
 Each sync that changed something or failed, with every tunnel and DNS change. **Preview changes** shows what the next sync would do before it runs. **Pause** stops all changes to Cloudflare, for example while you rework Pangolin, and **Resume** applies what changed in the meantime.
