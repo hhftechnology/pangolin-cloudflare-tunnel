@@ -17,6 +17,8 @@ func FuzzNodeJSONMatchesEncodingJSON(f *testing.F) {
 		n := node{ID: id, ParentID: label, Kind: "host", Label: label, State: reason, Reason: reason, Estimate: flag, Requests: requests, Bytes: cache, ClientErrors: requests / 3, ServerErrors: cache / 5, RequestsPerMin: requests ^ cache, Mbps: mbps, Partial: !flag}
 		if flag {
 			n.UpdatedAt, n.CacheServed = &at, &cache
+		} else {
+			n.RetryAt = &at
 		}
 		want, wantErr := json.Marshal(n)
 		got, gotErr := appendNodeJSON(nil, &n)

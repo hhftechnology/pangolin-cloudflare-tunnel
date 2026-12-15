@@ -306,6 +306,58 @@ func TestCollectorRetriesNetworkAndServerErrorsOnce(t *testing.T) {
 	}
 }
 
+func TestRateLimitedZoneSaysWhenItRetries(t *testing.T) {
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	f := &fixtureProvider{
+		fetchErrs: []error{throttled{after: 12 * time.Minute}},
+		hostRows:  map[string][]Row{"zone": {{Host: "a.test", Start: now.Add(-10 * time.Minute), Requests: 5}}},
+	}
+	c := New(f, func() []Scope {
+		return []Scope{{ProfileID: "p", ProfileLabel: "A", ZoneID: "zone", Domain: "a.test", Token: "analytics", Hosts: map[string]time.Time{"a.test": now.Add(-time.Hour)}}}
+	})
+	c.now = func() time.Time { return now }
+	c.retryPause = 0
+	c.Demand()
+	c.refresh(t.Context())
+	want := now.Add(12 * time.Minute)
+	for id, n := range treeNodes(t, c.View("1h")) {
+		if n.Reason != reasonRateLimited || n.RetryAt == nil || !n.RetryAt.Equal(want) {
+			t.Fatalf("%s: reason %q, retry at %v, want %v", id, n.Reason, n.RetryAt, want)
+		}
+	}
+
+	now = want.Add(time.Minute)
+	c.Demand()
+	c.refresh(t.Context())
+	for id, n := range treeNodes(t, c.View("1h")) {
+		if n.State != "ok" || n.RetryAt != nil {
+			t.Fatalf("%s after the wait: state %s, retry at %v", id, n.State, n.RetryAt)
+		}
+	}
+}
+
+func TestRetryAtWaitsForBudgetAndCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	c := New(&fixtureProvider{}, func() []Scope { return nil })
+	c.now = func() time.Time { return now }
+	full := budget{since: now.Add(-time.Minute), count: requestBudget}
+	c.budgets[sha256.Sum256([]byte("spent"))] = full
+	c.budgets[sha256.Sum256([]byte("backoff"))] = budget{until: now.Add(9 * time.Minute)}
+	if got, want := c.retryAt("1h/zone", []string{"spent"}, now), now.Add(4*time.Minute); !got.Equal(want) {
+		t.Fatalf("spent budget: %v, want %v", got, want)
+	}
+	if got, want := c.retryAt("1h/zone", []string{"backoff", "spent"}, now), now.Add(4*time.Minute); !got.Equal(want) {
+		t.Fatalf("earliest token: %v, want %v", got, want)
+	}
+	c.cooldowns["1h/zone"] = cooldown{until: now.Add(6 * time.Minute), strikes: 3}
+	if got, want := c.retryAt("1h/zone", []string{"spent"}, now), now.Add(6*time.Minute); !got.Equal(want) {
+		t.Fatalf("zone cooldown: %v, want %v", got, want)
+	}
+	if got := c.retryAt("1h/other", []string{"fresh"}, now); !got.IsZero() {
+		t.Fatalf("free token: %v, want no retry time", got)
+	}
+}
+
 func TestRetryPauseStopsWithContext(t *testing.T) {
 	c := New(&fixtureProvider{}, func() []Scope { return nil })
 	c.retryPause = time.Hour

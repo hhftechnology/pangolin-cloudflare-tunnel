@@ -2,7 +2,12 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { client } from "../src/api";
-import { formatBytes, formatRate, TRAFFIC_INTERVAL } from "../src/traffic";
+import {
+  formatBytes,
+  formatRate,
+  formatReason,
+  TRAFFIC_INTERVAL,
+} from "../src/traffic";
 import { Traffic } from "../src/Traffic";
 import { trafficBuckets, trafficNode, trafficTree } from "./traffic.fixture";
 
@@ -227,4 +232,39 @@ it("drops a disappeared hostname and cancels its chart before loading the All vi
         "prod:com:grafana",
     ),
   ).toHaveLength(1);
+});
+
+it("says when a rate-limited scope will be read again, in local time", async () => {
+  const retryAt = "2026-12-15T05:12:00Z";
+  const local = new Date(retryAt).toLocaleTimeString(undefined, {
+    timeStyle: "short",
+  });
+  const reason = "Cloudflare analytics rate limited";
+  expect(formatReason({ reason, retryAt })).toBe(
+    reason + ", retrying after " + local,
+  );
+  expect(formatReason({ reason })).toBe(reason);
+  expect(formatReason({ reason, retryAt: "not a time" })).toBe(reason);
+
+  const tree = {
+    nodes: trafficTree.nodes.map((n) =>
+      n.id === "staging" ? { ...n, reason, retryAt } : n,
+    ),
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      url.startsWith("/api/traffic/series")
+        ? Response.json({ buckets: trafficBuckets })
+        : Response.json(tree),
+    ),
+  );
+  const user = userEvent.setup();
+  render(<Traffic api={client()} />);
+  await screen.findByRole("tree", { name: "Tunnels and hostnames" });
+  await user.click(row("Staging"));
+  const detail = screen.getByRole("region", { name: "Staging" });
+  expect(
+    within(detail).getByText(reason + ", retrying after " + local),
+  ).toBeDefined();
 });

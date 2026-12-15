@@ -33,7 +33,13 @@ type zoneData struct {
 	cacheAvailable bool
 	updated        time.Time
 	reason         string
+	// retryAt is when a rate-limited zone may be read again; zero otherwise.
+	retryAt time.Time
 }
+
+// reasonRateLimited is the reason a zone shows while its read tokens wait out
+// Cloudflare's rate limit or this dashboard's own query budget.
+const reasonRateLimited = "Cloudflare analytics rate limited"
 
 func (z zoneData) allows(token string) bool { return z.keys[sha256.Sum256([]byte(token))] }
 
@@ -330,6 +336,40 @@ func (c *Collector) permit(token string) bool {
 	return true
 }
 
+// retryAt reports when a rate-limited zone will next be read: once one of its
+// tokens is out of Cloudflare's backoff and has budget left, and the zone's
+// own cooldown has passed.
+func (c *Collector) retryAt(key string, tokens []string, now time.Time) time.Time {
+	c.budgetMu.Lock()
+	defer c.budgetMu.Unlock()
+	var at time.Time
+	for _, token := range tokens {
+		b := c.budgets[sha256.Sum256([]byte(token))]
+		free := now
+		if now.Before(b.until) {
+			free = b.until
+		}
+		if b.count >= requestBudget && now.Sub(b.since) < budgetPeriod {
+			free = maxTime(free, b.since.Add(budgetPeriod))
+		}
+		if at.IsZero() || free.Before(at) {
+			at = free
+		}
+	}
+	at = maxTime(at, c.cooldowns[key].until)
+	if !at.After(now) {
+		return time.Time{}
+	}
+	return at
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
 func (c *Collector) rateLimited(token string, wait time.Duration) {
 	k := sha256.Sum256([]byte(token))
 	now := c.now()
@@ -351,7 +391,7 @@ func (c *Collector) limits(ctx context.Context, z zoneWork, token string) (Limit
 		return cached.limits, ""
 	}
 	if !c.permit(token) {
-		return Limits{}, "Cloudflare analytics rate limited"
+		return Limits{}, reasonRateLimited
 	}
 	got, err := c.provider.Settings(ctx, token, z.id)
 	if ErrorKind(err) == ErrUnavailable && c.pauseBeforeRetry(ctx) && c.permit(token) {
@@ -443,7 +483,7 @@ func failure(err error) string {
 	case ErrUnauthorized:
 		return "Cloudflare refused this Analytics Read token"
 	case ErrRateLimited:
-		return "Cloudflare analytics rate limited"
+		return reasonRateLimited
 	case ErrTooComplex, ErrTruncated:
 		return "Cloudflare analytics returned an incomplete dataset"
 	case ErrUnknownField:
@@ -559,14 +599,17 @@ func (c *Collector) refreshWindow(ctx context.Context, now time.Time, w windowSp
 			if !ok || len(prev.rows) > remaining {
 				prev = zoneData{keys: p.zone.keys}
 			}
-			prev.reason = p.reason
+			prev.reason, prev.retryAt = p.reason, time.Time{}
 			remaining -= len(prev.rows)
-			next[p.zone.id] = prev
 			c.deferZone(key, now)
+			if p.reason == reasonRateLimited {
+				prev.retryAt = c.retryAt(key, p.zone.tokens, now)
+			}
+			next[p.zone.id] = prev
 			continue
 		}
 		remaining -= len(p.rows)
-		next[p.zone.id] = zoneData{dedupeRows(p.rows), p.zone.keys, p.cache, now, ""}
+		next[p.zone.id] = zoneData{rows: dedupeRows(p.rows), keys: p.zone.keys, cacheAvailable: p.cache, updated: now}
 		c.budgetMu.Lock()
 		delete(c.cooldowns, key)
 		c.budgetMu.Unlock()
@@ -618,7 +661,7 @@ func (c *Collector) fetch(ctx context.Context, token string, plans []*zonePlan, 
 	}
 	if !c.permit(token) {
 		for _, p := range plans {
-			p.reason = "Cloudflare analytics rate limited"
+			p.reason = reasonRateLimited
 		}
 		return
 	}

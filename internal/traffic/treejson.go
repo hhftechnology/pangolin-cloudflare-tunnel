@@ -28,6 +28,12 @@ func appendNodeJSON(b []byte, n *node) ([]byte, error) {
 		b = append(b, `,"reason":`...)
 		b = appendJSONString(b, n.Reason)
 	}
+	if n.RetryAt != nil {
+		var err error
+		if b, err = appendJSONTime(append(b, `,"retryAt":`...), *n.RetryAt); err != nil {
+			return b, err
+		}
+	}
 	if n.UpdatedAt != nil {
 		var err error
 		if b, err = appendJSONTime(append(b, `,"updatedAt":`...), *n.UpdatedAt); err != nil {

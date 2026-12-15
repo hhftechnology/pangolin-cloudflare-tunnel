@@ -77,6 +77,7 @@ type node struct {
 	Label          string     `json:"label"`
 	State          string     `json:"state"`
 	Reason         string     `json:"reason,omitempty"`
+	RetryAt        *time.Time `json:"retryAt,omitempty"`
 	UpdatedAt      *time.Time `json:"updatedAt,omitempty"`
 	Estimate       bool       `json:"estimate,omitempty"`
 	Requests       uint64     `json:"requests"`
@@ -247,7 +248,7 @@ func (t *treeBuilder) host(d int32, name string) int32 {
 		t.hostCount++
 	}
 	h, dn := &t.nodes[k], &t.nodes[d]
-	h.State, h.Reason, h.cacheKnown, h.covered, h.UpdatedAt = dn.State, dn.Reason, dn.cacheKnown, dn.covered, dn.UpdatedAt
+	h.State, h.Reason, h.RetryAt, h.cacheKnown, h.covered, h.UpdatedAt = dn.State, dn.Reason, dn.RetryAt, dn.cacheKnown, dn.covered, dn.UpdatedAt
 	return k
 }
 
@@ -298,6 +299,9 @@ func buildView(scopes []Scope, owners hostOwners, data map[string]zoneData, w wi
 		z, ok := data[s.ZoneID]
 		n := &t.nodes[d]
 		n.State, n.Reason, n.cacheKnown, n.covered, n.UpdatedAt = domainStatus(s, z, ok, now, w.refresh)
+		if n.Reason == reasonRateLimited && z.retryAt.After(now) {
+			n.RetryAt = &z.retryAt
+		}
 		domainOf[i] = d
 	}
 	for host, owner := range owners.exact {
@@ -325,7 +329,7 @@ func buildView(scopes []Scope, owners hostOwners, data map[string]zoneData, w wi
 			// Same hostname as the previous row: refresh the copied state as
 			// host() would, without the map lookup.
 			hn, dn := &t.nodes[h], &t.nodes[d]
-			hn.State, hn.Reason, hn.cacheKnown, hn.covered, hn.UpdatedAt = dn.State, dn.Reason, dn.cacheKnown, dn.covered, dn.UpdatedAt
+			hn.State, hn.Reason, hn.RetryAt, hn.cacheKnown, hn.covered, hn.UpdatedAt = dn.State, dn.Reason, dn.RetryAt, dn.cacheKnown, dn.covered, dn.UpdatedAt
 		}
 		if h < 0 {
 			return
@@ -418,7 +422,7 @@ func buildView(scopes []Scope, owners hostOwners, data map[string]zoneData, w wi
 			someUnavailable = someUnavailable || c.State == "unavailable"
 			b.Partial = b.Partial || c.Partial
 			if b.Reason == "" && c.Reason != "" {
-				b.Reason = c.Reason
+				b.Reason, b.RetryAt = c.Reason, c.RetryAt
 			}
 		}
 		slab, b.points = merge(slab, acc, seen, nodes, kids(k))
