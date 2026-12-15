@@ -71,10 +71,13 @@ type Collector struct {
 	cooldowns    map[string]cooldown
 	results      map[string]map[string]zoneData
 	due          map[string]time.Time
+	// retryPause is the wait before the one retry of a read that failed with
+	// a network error or a Cloudflare server error.
+	retryPause time.Duration
 }
 
 func New(provider Provider, scopes func() []Scope) *Collector {
-	return &Collector{provider: provider, scopes: scopes, now: time.Now, wake: make(chan struct{}, 1), budgets: make(map[[32]byte]budget), settings: make(map[string]cachedLimits), cooldowns: make(map[string]cooldown), results: make(map[string]map[string]zoneData), due: make(map[string]time.Time)}
+	return &Collector{provider: provider, scopes: scopes, now: time.Now, retryPause: time.Second, wake: make(chan struct{}, 1), budgets: make(map[[32]byte]budget), settings: make(map[string]cachedLimits), cooldowns: make(map[string]cooldown), results: make(map[string]map[string]zoneData), due: make(map[string]time.Time)}
 }
 
 func (c *Collector) signal() {
@@ -351,6 +354,9 @@ func (c *Collector) limits(ctx context.Context, z zoneWork, token string) (Limit
 		return Limits{}, "Cloudflare analytics rate limited"
 	}
 	got, err := c.provider.Settings(ctx, token, z.id)
+	if ErrorKind(err) == ErrUnavailable && c.pauseBeforeRetry(ctx) && c.permit(token) {
+		got, err = c.provider.Settings(ctx, token, z.id)
+	}
 	if err != nil {
 		if ErrorKind(err) == ErrRateLimited {
 			c.rateLimited(token, RetryAfter(err))
@@ -536,7 +542,7 @@ func (c *Collector) refreshWindow(ctx context.Context, now time.Time, w windowSp
 				batches = append(batches, batch{token, joined[i:min(i+maxZonesInBatch, len(joined))]})
 			}
 		}
-		runWorkers(ctx, batches, func(b batch) { split := 4; c.fetch(ctx, b.token, b.plans, &split, &observed) })
+		runWorkers(ctx, batches, func(b batch) { split, retry := 4, 1; c.fetch(ctx, b.token, b.plans, &split, &retry, &observed) })
 	}
 	next := make(map[string]zoneData, len(plans))
 	remaining := maxPointsPerWindow
@@ -586,7 +592,24 @@ func (c *Collector) deferZone(key string, now time.Time) {
 	c.cooldowns[key] = x
 }
 
-func (c *Collector) fetch(ctx context.Context, token string, plans []*zonePlan, split *int, observed *atomic.Uint64) {
+// pauseBeforeRetry waits retryPause and reports whether a retry may run.
+func (c *Collector) pauseBeforeRetry(ctx context.Context) bool {
+	if c.retryPause <= 0 || ctx.Err() != nil {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(c.retryPause)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// fetch reads one batch. A network or server error is retried once per batch
+// before the batch is split; refusals, rate limits and bad queries are not.
+func (c *Collector) fetch(ctx context.Context, token string, plans []*zonePlan, split, retry *int, observed *atomic.Uint64) {
 	if ctx.Err() != nil {
 		for _, p := range plans {
 			p.reason = "Cloudflare analytics refresh timed out"
@@ -606,6 +629,13 @@ func (c *Collector) fetch(ctx context.Context, token string, plans []*zonePlan, 
 		withCache = withCache || !specs[i].OmitCache
 	}
 	res, err := c.provider.Fetch(ctx, token, specs)
+	if ErrorKind(err) == ErrUnavailable && *retry > 0 {
+		*retry--
+		if c.pauseBeforeRetry(ctx) {
+			c.fetch(ctx, token, plans, split, retry, observed)
+			return
+		}
+	}
 	if err != nil {
 		switch ErrorKind(err) {
 		case ErrRateLimited:
@@ -618,7 +648,7 @@ func (c *Collector) fetch(ctx context.Context, token string, plans []*zonePlan, 
 					}
 					p.cache = false
 				}
-				c.fetch(ctx, token, plans, split, observed)
+				c.fetch(ctx, token, plans, split, retry, observed)
 				return
 			}
 		case ErrUnauthorized, ErrTooComplex, ErrUnavailable, ErrTruncated:
@@ -641,8 +671,8 @@ func (c *Collector) fetch(ctx context.Context, token string, plans []*zonePlan, 
 			if len(plans) > 1 && *split >= 2 {
 				m := len(plans) / 2
 				*split -= 2
-				c.fetch(ctx, token, plans[:m], split, observed)
-				c.fetch(ctx, token, plans[m:], split, observed)
+				c.fetch(ctx, token, plans[:m], split, retry, observed)
+				c.fetch(ctx, token, plans[m:], split, retry, observed)
 				return
 			}
 			if (ErrorKind(err) == ErrTruncated || ErrorKind(err) == ErrTooComplex) && len(plans) == 1 {

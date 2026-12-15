@@ -21,6 +21,8 @@ type fixtureProvider struct {
 	limits            Limits
 	omitCacheRequired bool
 	beforeFetch       func(context.Context)
+	// fetchErrs and settingsErrs fail the next calls in order, then run out.
+	fetchErrs, settingsErrs []error
 }
 
 type fixtureCall struct {
@@ -33,6 +35,11 @@ func (f *fixtureProvider) Settings(ctx context.Context, token, zone string) (Lim
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.settingsCalls++
+	if len(f.settingsErrs) > 0 {
+		err := f.settingsErrs[0]
+		f.settingsErrs = f.settingsErrs[1:]
+		return Limits{}, err
+	}
 	if f.limits.MaxPageSize != 0 {
 		return f.limits, nil
 	}
@@ -49,6 +56,11 @@ func (f *fixtureProvider) Fetch(ctx context.Context, token string, specs []Query
 		call.zones = append(call.zones, s.ZoneID)
 	}
 	f.calls = append(f.calls, call)
+	if len(f.fetchErrs) > 0 {
+		err := f.fetchErrs[0]
+		f.fetchErrs = f.fetchErrs[1:]
+		return nil, err
+	}
 	if err := f.tokenErr[token]; err != nil {
 		return nil, err
 	}
@@ -253,6 +265,54 @@ func TestCollectorNoTrafficAndUnavailableCacheBreakdown(t *testing.T) {
 	}
 	if _, ok = v.Series("other"); ok {
 		t.Fatal("unknown series id")
+	}
+}
+
+func TestCollectorRetriesNetworkAndServerErrorsOnce(t *testing.T) {
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name                     string
+		provider                 *fixtureProvider
+		state                    string
+		fetches, settingsQueries int
+	}{
+		{"fetch recovers", &fixtureProvider{fetchErrs: []error{ErrUnavailable}}, "ok", 7, 1},
+		{"settings recover", &fixtureProvider{settingsErrs: []error{ErrUnavailable}}, "ok", 6, 2},
+		{"fails twice", &fixtureProvider{zoneErr: map[string]error{"zone": ErrUnavailable}}, "unavailable", 6, 1},
+		{"refusal is final", &fixtureProvider{zoneErr: map[string]error{"zone": ErrUnauthorized}}, "unavailable", 3, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.provider
+			f.hostRows = map[string][]Row{"zone": {{Host: "a.test", Start: now.Add(-10 * time.Minute), Requests: 5}}}
+			c := New(f, func() []Scope {
+				return []Scope{{ProfileID: "p", ProfileLabel: "A", ZoneID: "zone", Domain: "a.test", Token: "analytics", Hosts: map[string]time.Time{"a.test": now.Add(-time.Hour)}}}
+			})
+			c.now = func() time.Time { return now }
+			c.retryPause = 0
+			c.Demand()
+			c.refresh(t.Context())
+			n := treeNodes(t, c.View("1h"))
+			if n["all"].State != tc.state {
+				t.Fatalf("state %s (%s), want %s", n["all"].State, n["all"].Reason, tc.state)
+			}
+			if tc.state == "ok" && n["all"].Requests != 5 {
+				t.Fatalf("requests %d after a retry", n["all"].Requests)
+			}
+			if len(f.calls) != tc.fetches || f.settingsCalls != tc.settingsQueries {
+				t.Fatalf("%d data and %d settings queries, want %d and %d", len(f.calls), f.settingsCalls, tc.fetches, tc.settingsQueries)
+			}
+		})
+	}
+}
+
+func TestRetryPauseStopsWithContext(t *testing.T) {
+	c := New(&fixtureProvider{}, func() []Scope { return nil })
+	c.retryPause = time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if c.pauseBeforeRetry(ctx) {
+		t.Fatal("retry continued after cancellation")
 	}
 }
 
