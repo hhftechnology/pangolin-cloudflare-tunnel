@@ -35,7 +35,7 @@ func (e *Engine) AccessAvailable() bool {
 
 func (e *Engine) AccessPolicies(ctx context.Context) ([]cloudflare.AllowPolicy, error) {
 	if !e.AccessAvailable() {
-		return nil, errors.New("Cloudflare Access is not configured")
+		return nil, errors.New("the Cloudflare Access is not configured")
 	}
 	return e.access.AllowPolicies(ctx)
 }
@@ -129,7 +129,7 @@ func validProtectedOrigin(service string) bool {
 // PreviewAccess is read-only. The caller serializes it with sync via Exclusive.
 func (e *Engine) PreviewAccess(ctx context.Context, host, service, policyID string) (store.AccessEnrollment, cloudflare.AllowPolicy, error) {
 	if !e.AccessAvailable() || e.cfg.DryRun {
-		return store.AccessEnrollment{}, cloudflare.AllowPolicy{}, errors.New("Cloudflare Access setup requires persistent state and live sync enabled")
+		return store.AccessEnrollment{}, cloudflare.AllowPolicy{}, errors.New("the Cloudflare Access setup requires persistent state and live sync enabled")
 	}
 	zone, ok := e.cfg.ZoneFor(host)
 	if !ok || !config.ValidPublicName(host) || strings.Contains(host, "*") {
@@ -228,13 +228,13 @@ func (e *Engine) ApplyAccess(ctx context.Context, expected store.AccessEnrollmen
 		live.Marker = expected.Marker
 	}
 	if live != expected {
-		return errors.New("Access review is stale; preview the current settings again")
+		return errors.New("the Access review is stale; preview the current settings again")
 	}
 	if !live.Attempted {
 		live.Attempted = true
 		if err = e.store.Update(func(s *store.State) error {
 			if s.Paused || len(s.Access) >= 10 {
-				return errors.New("Access is paused or the enrollment limit has been reached")
+				return errors.New("the Access is paused or the enrollment limit has been reached")
 			}
 			for _, r := range s.Rules {
 				if cloudflare.AccessOverlap(r.Hostname, live.Hostname) {
@@ -254,7 +254,7 @@ func (e *Engine) ApplyAccess(ctx context.Context, expected store.AccessEnrollmen
 				if readErr == nil && len(apps) == 0 {
 					retry := e.store.Update(func(st *store.State) error {
 						if st.Access[live.Hostname] != live {
-							return errors.New("Access journal changed")
+							return errors.New("the Access journal changed")
 						}
 						next := live
 						next.Attempted = false
@@ -262,11 +262,11 @@ func (e *Engine) ApplyAccess(ctx context.Context, expected store.AccessEnrollmen
 						return nil
 					})
 					if retry == nil {
-						return fmt.Errorf("Access creation was rejected; the hostname is held and can be reviewed again: %w", err)
+						return fmt.Errorf("the Access creation was rejected; the hostname is held and can be reviewed again: %w", err)
 					}
 				}
 			}
-			return errors.New("Access creation was not confirmed; the hostname remains held. Preview again to check provider state")
+			return errors.New("the Access creation was not confirmed; the hostname remains held. Preview again to check provider state")
 		}
 	}
 	apps, err := e.access.CoveringAccessApps(ctx, live.ZoneID, live.Hostname)
@@ -274,7 +274,7 @@ func (e *Engine) ApplyAccess(ctx context.Context, expected store.AccessEnrollmen
 		return err
 	}
 	if len(apps) != 1 || !apps[0].Exact(live.Hostname, live.Marker) {
-		return errors.New("Access application is not yet verified; the hostname remains held without a retrying create")
+		return errors.New("the Access application is not yet verified; the hostname remains held without a retrying create")
 	}
 	app, err := e.access.VerifyAccessApp(ctx, apps[0].ID, live.Hostname, live.Marker, live.PolicyID)
 	if err != nil {
@@ -285,13 +285,13 @@ func (e *Engine) ApplyAccess(ctx context.Context, expected store.AccessEnrollmen
 	}
 	_, digest, err := e.access.ReviewAllowPolicy(ctx, live.PolicyID)
 	if err != nil || digest != live.PolicyDigest {
-		return errors.New("Allow policy could not be reverified; publication remains held")
+		return errors.New("the Allow policy could not be reverified; publication remains held")
 	}
 	prior := live
 	live.AppID, live.Audience = app.ID, app.Audience
 	if err := e.store.Update(func(s *store.State) error {
 		if s.Access[live.Hostname] != prior {
-			return errors.New("Access journal changed while verifying")
+			return errors.New("the Access journal changed while verifying")
 		}
 		s.Access[live.Hostname] = live
 		return nil
@@ -303,7 +303,7 @@ func (e *Engine) ApplyAccess(ctx context.Context, expected store.AccessEnrollmen
 	}
 	return e.store.Update(func(s *store.State) error {
 		if s.Access[live.Hostname] != live {
-			return errors.New("Access journal changed while finalizing")
+			return errors.New("the Access journal changed while finalizing")
 		}
 		live.Published = true
 		s.Access[live.Hostname] = live
@@ -347,15 +347,15 @@ func (e *Engine) publishAccess(ctx context.Context, a store.AccessEnrollment) er
 	}
 	covered, err := e.access.CoveringAccessApps(ctx, a.ZoneID, a.Hostname)
 	if err != nil || len(covered) != 1 || covered[0].ID != a.AppID || !covered[0].Exact(a.Hostname, a.Marker) {
-		return errors.New("Access application scope changed; DNS was not changed")
+		return errors.New("the Access application scope changed; DNS was not changed")
 	}
 	app, err := e.access.VerifyAccessApp(ctx, a.AppID, a.Hostname, a.Marker, a.PolicyID)
 	if err != nil || app.Audience != a.Audience {
-		return errors.New("Access application could not be reverified; DNS was not changed")
+		return errors.New("the Access application could not be reverified; DNS was not changed")
 	}
 	_, digest, err := e.access.ReviewAllowPolicy(ctx, a.PolicyID)
 	if err != nil || digest != a.PolicyDigest {
-		return errors.New("Allow policy changed after preparing ingress; DNS was not changed")
+		return errors.New("the Allow policy changed after preparing ingress; DNS was not changed")
 	}
 	records, err := e.cf.DNSRecords(ctx, a.ZoneID)
 	if err != nil {
@@ -396,18 +396,18 @@ func (e *Engine) verifyAccessPlan(ctx context.Context, st store.State, current [
 			continue
 		}
 		if !a.Ready() || !e.AccessAvailable() || a.Team != e.cfg.AccessTeam || a.TunnelID != e.cfg.CloudflareTunnelID || a.AccountID != e.cfg.CloudflareAccountID {
-			return errors.New("Cloudflare Access settings changed; protected routes were left untouched")
+			return errors.New("the Cloudflare Access settings changed; protected routes were left untouched")
 		}
 		if accessRouteCollision(current, a, true) {
 			return fmt.Errorf("unverified tunnel route overlaps protected hostname %s; nothing was written", a.Hostname)
 		}
 		apps, err := e.access.CoveringAccessApps(ctx, a.ZoneID, a.Hostname)
 		if err != nil || len(apps) != 1 || apps[0].ID != a.AppID || !apps[0].Exact(a.Hostname, a.Marker) {
-			return fmt.Errorf("Access scope for %s could not be verified; nothing was written", a.Hostname)
+			return fmt.Errorf("the Access scope for %s could not be verified; nothing was written", a.Hostname)
 		}
 		app, err := e.access.VerifyAccessApp(ctx, a.AppID, a.Hostname, a.Marker, a.PolicyID)
 		if err != nil || app.Audience != a.Audience {
-			return fmt.Errorf("Access enforcement for %s could not be verified; nothing was written", a.Hostname)
+			return fmt.Errorf("the Access enforcement for %s could not be verified; nothing was written", a.Hostname)
 		}
 		_, digest, err := e.access.ReviewAllowPolicy(ctx, a.PolicyID)
 		if err != nil || digest != a.PolicyDigest {

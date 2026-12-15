@@ -359,10 +359,10 @@ func (c *Config) Validate() error {
 	}
 	if c.AccessToken != "" || c.AccessTeam != "" {
 		if !c.AccessEnabled() {
-			return errors.New("Cloudflare Access needs the official Cloudflare API, separate Access token, team slug, and password-protected dashboard")
+			return errors.New("configuration for Cloudflare Access needs the official Cloudflare API, separate Access token, team slug, and password-protected dashboard")
 		}
 		if c.AccessToken == c.CloudflareToken {
-			return errors.New("Cloudflare Access must use a separate API token")
+			return errors.New("configuration for Cloudflare Access must use a separate API token")
 		}
 	}
 	if c.Dashboard.Auth != AuthPassword && c.Dashboard.Auth != AuthNone {

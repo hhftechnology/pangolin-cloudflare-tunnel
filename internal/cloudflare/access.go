@@ -282,14 +282,14 @@ func (c *Client) VerifyAccessApp(ctx context.Context, id, host, marker, policy s
 		return AccessApp{}, err
 	}
 	if app.ID != id || !app.Exact(host, marker) {
-		return AccessApp{}, errors.New("Cloudflare did not verify the expected exact-host application and audience")
+		return AccessApp{}, errors.New("the Cloudflare did not verify the expected exact-host application and audience")
 	}
 	p, err := accessPages[AccessAppPolicy](ctx, c, path+"/apps/"+id+"/policies")
 	if err != nil {
 		return AccessApp{}, err
 	}
 	if len(p) != 1 || p[0].ID != policy || p[0].Decision != "allow" {
-		return AccessApp{}, errors.New("Cloudflare did not verify the one selected Allow policy")
+		return AccessApp{}, errors.New("the Cloudflare did not verify the one selected Allow policy")
 	}
 	return app, nil
 }
