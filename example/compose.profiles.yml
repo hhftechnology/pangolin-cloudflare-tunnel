@@ -1,0 +1,39 @@
+# One manager for an existing Pangolin/Traefik stack. Configure Cloudflare
+# accounts, tunnel IDs, zone/domain pairs and API tokens in the dashboard.
+services:
+  traefik-cloudflare-tunnel:
+    image: ${PCT_IMAGE:?Set PCT_IMAGE to a build that includes multi-tunnel support}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DASHBOARD_PASSWORD_FILE: /run/secrets/dashboard-password
+      TUNNEL_PROFILES_KEY_FILE: /run/secrets/tunnel-profiles.key
+      DASHBOARD_SECURE_COOKIE: "${DASHBOARD_SECURE_COOKIE:-auto}"
+      DASHBOARD_UPDATE_CHECK: "${DASHBOARD_UPDATE_CHECK:-true}"
+      TRAEFIK_API_ENDPOINT: ${TRAEFIK_API_ENDPOINT:?Set the private Traefik API URL}
+      TRAEFIK_SERVICE_ENDPOINT: ${TRAEFIK_SERVICE_ENDPOINT:?Set the private Traefik HTTPS origin URL}
+      TRAEFIK_ENTRYPOINTS: "${TRAEFIK_ENTRYPOINTS:-web,websecure}"
+      SKIP_TLS_ROUTES: "${SKIP_TLS_ROUTES:-false}"
+    ports:
+      - "127.0.0.1:${PCT_DASHBOARD_PORT:-8090}:8080"
+    secrets:
+      - dashboard-password
+      - tunnel-profiles.key
+    volumes:
+      - tunnel-data:/data
+
+networks:
+  default:
+    external: true
+    name: ${PCT_NETWORK:?Set PCT_NETWORK to the existing private Docker network}
+
+secrets:
+  dashboard-password:
+    file: ${PCT_DASHBOARD_PASSWORD_FILE:-./secrets/dashboard-password.key}
+  tunnel-profiles.key:
+    file: ${PCT_PROFILES_KEY_FILE:-./secrets/tunnel-profiles.key}
+
+volumes:
+  tunnel-data:

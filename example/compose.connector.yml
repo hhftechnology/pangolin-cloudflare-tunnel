@@ -1,0 +1,22 @@
+# Optional: start this project once per self-hosted tunnel. It does not
+# start a manager. Use a distinct project name and token file for each tunnel.
+services:
+  cloudflared:
+    image: ${CLOUDFLARED_IMAGE:?Set CLOUDFLARED_IMAGE to your pinned cloudflared image}
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [tunnel, --no-autoupdate, run, --token-file, /run/secrets/cloudflared-token]
+    secrets:
+      - cloudflared-token
+
+networks:
+  default:
+    external: true
+    name: ${PCT_NETWORK:?Set PCT_NETWORK to the existing private Docker network}
+
+secrets:
+  cloudflared-token:
+    file: ${CLOUDFLARED_TOKEN_FILE:?Set CLOUDFLARED_TOKEN_FILE to this tunnel's run-token file}

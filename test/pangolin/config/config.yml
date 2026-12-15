@@ -1,0 +1,33 @@
+# Pangolin 1.28.3 settings for the disposable test stack, following the
+# installer's config.yml. Every value here is a test placeholder: nothing
+# reaches the internet and none of it is a real secret.
+gerbil:
+    start_port: 51820
+    base_endpoint: "pangolin.example.com"
+
+app:
+    dashboard_url: "https://pangolin.example.com"
+    log_level: "info"
+    telemetry:
+        anonymous_usage: false
+
+domains:
+    domain1:
+        base_domain: "example.com"
+
+server:
+    secret: "test-stack-placeholder-secret"
+    cors:
+        origins: ["https://pangolin.example.com"]
+        methods: ["GET", "POST", "PUT", "DELETE", "PATCH"]
+        allowed_headers: ["X-CSRF-Token", "Content-Type"]
+        credentials: false
+
+traefik:
+    config_token: "test-stack-placeholder-config-token"
+
+flags:
+    require_email_verification: false
+    disable_signup_without_invite: true
+    disable_user_create_org: false
+    allow_raw_resources: true

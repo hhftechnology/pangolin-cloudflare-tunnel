@@ -1,0 +1,141 @@
+{
+ "http": {
+  "middlewares": {
+   "redirect-to-https": {
+    "redirectScheme": {
+     "scheme": "https"
+    }
+   },
+   "badger": {
+    "plugin": {
+     "badger": {
+      "apiBaseUrl": "http://pangolin:3001/api/v1"
+     }
+    }
+   }
+  },
+  "routers": {
+   "1-app1-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "service": "1-app1-service",
+    "rule": "Host(`app1.example.test`)",
+    "priority": 100,
+    "tls": {
+     "certResolver": "letsencrypt",
+     "options": "resource-1-mtls"
+    }
+   },
+   "1-app1-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "service": "1-app1-service",
+    "rule": "Host(`app1.example.test`)",
+    "priority": 100
+   },
+   "2-app2-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "service": "2-app2-service",
+    "rule": "Host(`app2.example.test`)",
+    "priority": 100,
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "2-app2-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "service": "2-app2-service",
+    "rule": "Host(`app2.example.test`)",
+    "priority": 100
+   },
+   "3-apps-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "service": "3-apps-service",
+    "rule": "HostRegexp(`^([^.]+\\.)?apps\\.example\\.test$`)",
+    "priority": 100,
+    "tls": {
+     "certResolver": "letsencrypt",
+     "domains": [
+      {
+       "main": "*.apps.example.test"
+      }
+     ]
+    }
+   }
+  },
+  "services": {
+   "1-app1-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://app1:80"
+      }
+     ]
+    }
+   },
+   "2-app2-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://app2:80"
+      }
+     ]
+    }
+   },
+   "3-apps-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://apps:80"
+      }
+     ]
+    }
+   }
+  }
+ },
+ "tcp": {
+  "routers": {
+   "4-ssh-router": {
+    "entryPoints": [
+     "tcp-2222"
+    ],
+    "service": "4-ssh-service",
+    "rule": "HostSNI(`*`)"
+   }
+  },
+  "services": {
+   "4-ssh-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "address": "10.0.0.5:22"
+      }
+     ]
+    }
+   }
+  }
+ }
+}
