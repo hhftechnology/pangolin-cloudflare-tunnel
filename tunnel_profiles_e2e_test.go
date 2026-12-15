@@ -61,7 +61,7 @@ func (c *dashboardClient) do(method, path, profile string, body any, out any) in
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if out != nil && res.StatusCode < 300 {
 		if err := json.NewDecoder(res.Body).Decode(out); err != nil {
 			c.t.Fatal(err)
