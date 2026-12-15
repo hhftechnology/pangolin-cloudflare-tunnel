@@ -1,12 +1,9 @@
 import {
-  BookOpen,
   CircleCheck,
   CircleX,
   CircleMinus,
-  FolderGit2,
   Globe,
   History,
-  MessagesSquare,
   Radio,
   Route,
 } from "lucide-react";
@@ -29,20 +26,17 @@ import {
 
 const repo = "https://github.com/hhftechnology/pangolin-cloudflare-tunnel";
 const links = [
-  ["Documentation", repo + "/blob/main/README.md", BookOpen],
-  ["Source on GitHub", repo, FolderGit2],
-  ["Community forum", "https://forum.hhf.technology", MessagesSquare],
+  ["Documentation", repo + "/blob/main/README.md"],
+  ["Source on GitHub", repo],
+  ["Community forum", "https://forum.hhf.technology"],
 ] as const;
 
 export function ProjectLinks() {
   return (
     <div className="project-links">
-      {links.map(([label, href, glyph]) => (
+      {links.map(([label, href]) => (
         <Link key={label} href={href} external>
-          <span className="line tight">
-            <Icon icon={glyph} />
-            {label}
-          </span>
+          {label}
         </Link>
       ))}
     </div>

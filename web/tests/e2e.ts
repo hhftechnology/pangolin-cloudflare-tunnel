@@ -148,12 +148,19 @@ export async function signIn(page: Page) {
 
 export async function open(
   page: Page,
-  tab: "Dashboard" | "Services" | "Activity" | "Settings",
+  tab: "Dashboard" | "Services" | "Traffic" | "Activity" | "Settings",
 ) {
-  await page
-    .getByRole("navigation", { name: "Dashboard" })
-    .getByRole("link", { name: tab })
-    .click();
+  const rail = page.locator("nav[data-wide-nav]");
+  if (await rail.isVisible()) {
+    await rail.getByRole("link", { name: tab, exact: true }).click();
+  } else {
+    const mobile = page.locator("nav[data-mobile-nav]");
+    await mobile.locator('button[aria-haspopup="dialog"]').click();
+    const sheet = page.getByRole("dialog", { name: "Dashboard", exact: true });
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole("link", { name: tab, exact: true }).click();
+    await expect(sheet).not.toBeVisible();
+  }
   await expect(
     page.getByRole("heading", { name: tab, level: 1 }),
   ).toBeVisible();

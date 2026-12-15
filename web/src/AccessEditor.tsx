@@ -153,7 +153,7 @@ export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
         label="New hostname"
         defaultValue={input.hostname}
         readOnly={!!pending}
-        placeholder="app.example.com"
+        hint="For example, app.example.com."
         autoComplete="off"
         required
       />
@@ -163,7 +163,7 @@ export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
         label="HTTP(S) origin"
         defaultValue={input.service}
         readOnly={!!pending}
-        placeholder="http://app:8080"
+        hint="For example, http://app:8080."
         autoComplete="off"
         required
       />

@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
-import { Activity, ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import type { Api } from "./api";
+import { Metric } from "../yads/components/Metric/Metric";
+import { SegmentedControl } from "../yads/components/SegmentedControl";
 import { focusRing } from "../yads/lib/focus";
 import {
   type TrafficNode,
@@ -12,7 +14,16 @@ import {
   windows,
 } from "./traffic";
 import { TrafficChart } from "./trafficChart";
-import { ago, Banner, Button, StatusBadge, when } from "./ui";
+import {
+  ago,
+  Banner,
+  Button,
+  Heading,
+  LoadingPanel,
+  StatusBadge,
+  Text,
+  when,
+} from "./ui";
 
 const status = {
   ok: ["good", "Current"],
@@ -31,7 +42,13 @@ function hasData(node: TrafficNode) {
   return ["ok", "no-traffic", "stale"].includes(node.state);
 }
 
-export function Traffic({ api }: { api: Api }) {
+export function Traffic({
+  api,
+  showError = true,
+}: {
+  api: Api;
+  showError?: boolean;
+}) {
   const [window, setWindow] = useState<TrafficWindow>("1h");
   const [selection, setSelection] = useState("all");
   const [visibility, setVisibility] = useState<Record<string, boolean>>({});
@@ -135,40 +152,45 @@ export function Traffic({ api }: { api: Api }) {
     <section className="stack traffic-page" aria-labelledby="traffic-heading">
       <div className="panel traffic-intro">
         <div className="bar">
-          <h2 id="traffic-heading" className="line">
-            <Activity size={18} /> Cloudflare edge traffic
-          </h2>
-          <div
-            className="line tight"
-            role="group"
+          <Heading level={2} id="traffic-heading">
+            Cloudflare edge traffic
+          </Heading>
+          <SegmentedControl
             aria-label="Traffic time window"
+            className="max-w-full"
+            value={window}
+            onValueChange={(value) => {
+              const choice = windows.find(([key]) => key === value);
+              if (choice) setWindow(choice[0]);
+            }}
           >
             {windows.map(([value, label]) => (
-              <Button
+              <SegmentedControl.Item
                 key={value}
-                appearance={window === value ? "primary" : "secondary"}
-                aria-pressed={window === value}
-                onClick={() => setWindow(value)}
+                value={value}
+                aria-label={label}
               >
-                {label}
-              </Button>
+                {label.replace(/^Last /, "")}
+              </SegmentedControl.Item>
             ))}
-          </div>
+          </SegmentedControl>
         </div>
-        <p className="subtle">
+        <Text color="subtle">
           Counted at Cloudflare’s edge. Cache hits and blocked requests never
           reach Pangolin. Rates use the latest complete minute.
-        </p>
+        </Text>
         <div className="line tight small">
           {root?.updatedAt && (
-            <span className="subtle">Updated {ago(root.updatedAt)}</span>
+            <Text render={<span />} color="subtle" size="sm">
+              Updated {ago(root.updatedAt)}
+            </Text>
           )}
           {nodes?.some((node) => node.estimate) && (
             <StatusBadge tone="wait">Estimate</StatusBadge>
           )}
         </div>
       </div>
-      {tree.failed && (
+      {tree.failed && showError && (
         <Banner
           type="danger"
           title={
@@ -178,27 +200,20 @@ export function Traffic({ api }: { api: Api }) {
           }
         />
       )}
-      {!nodes && !tree.failed && (
-        <div className="panel traffic-loading" role="status">
-          <span>Loading traffic…</span>
-          <span aria-hidden="true" />
-          <span aria-hidden="true" />
-          <span aria-hidden="true" />
-        </div>
-      )}
+      {!nodes && !tree.failed && <LoadingPanel label="Loading traffic…" />}
       {nodes && (
         <div className="traffic-columns">
           <section
             className="panel traffic-scope"
             aria-labelledby="traffic-scope-title"
           >
-            <h2 id="traffic-scope-title" className="panel-head">
+            <Heading level={2} id="traffic-scope-title" className="panel-head">
               Tunnels and hostnames
-            </h2>
+            </Heading>
             {list("") ?? (
-              <p className="traffic-placeholder subtle">
+              <Text color="subtle" className="traffic-placeholder">
                 No managed hostnames yet.
-              </p>
+              </Text>
             )}
           </section>
           {selected && (
@@ -207,66 +222,68 @@ export function Traffic({ api }: { api: Api }) {
               aria-labelledby="traffic-detail-title"
             >
               <div className="bar">
-                <h2 id="traffic-detail-title">{selected.label}</h2>
+                <Heading level={2} id="traffic-detail-title">
+                  {selected.label}
+                </Heading>
                 <TrafficStatus node={selected} />
               </div>
               {selected.partial && (
-                <p className="subtle">
+                <Text color="subtle">
                   Partial totals. Some included scopes have no current data.
-                </p>
+                </Text>
               )}
               {selected.updatedAt && selected.state === "stale" && (
-                <p className="subtle">
+                <Text color="subtle">
                   Last updated {ago(selected.updatedAt)} (
                   {when(selected.updatedAt)}).
-                </p>
+                </Text>
               )}
               {selected.reason && selected.state !== "ok" && (
-                <p className="subtle">{selected.reason}</p>
+                <Text color="subtle">{selected.reason}</Text>
               )}
               {selected.state === "loading" && (
-                <p role="status" className="subtle">
-                  Loading traffic for {selected.label}…
-                </p>
+                <LoadingPanel
+                  label={"Loading traffic for " + selected.label + "…"}
+                />
               )}
               {selected.state === "unavailable" && !selected.reason && (
-                <p className="subtle">Traffic is unavailable for this scope.</p>
+                <Text color="subtle">
+                  Traffic is unavailable for this scope.
+                </Text>
               )}
               {selected.state === "no-traffic" && (
-                <p className="subtle">No requests in this window.</p>
+                <Text color="subtle">No requests in this window.</Text>
               )}
               {hasData(selected) && (
                 <>
-                  <dl className="traffic-totals">
-                    <TrafficTotal
+                  <div className="traffic-totals">
+                    <Metric
                       label="Requests"
                       value={formatCount(selected.requests)}
                     />
-                    <TrafficTotal
+                    <Metric
                       label="Response bytes"
                       value={formatBytes(selected.bytes)}
                     />
-                    <TrafficTotal
+                    <Metric
                       label="HTTP 4xx"
                       value={formatCount(selected.clientErrors)}
                     />
-                    <TrafficTotal
+                    <Metric
                       label="HTTP 5xx"
                       value={formatCount(selected.serverErrors)}
                     />
-                  </dl>
+                  </div>
                   {series.failed && (
-                    <p className="problem" role="status">
+                    <Text color="danger" role="status">
                       Chart refresh failed.{" "}
                       {series.value
                         ? "Showing the last available intervals."
                         : "Trying again."}
-                    </p>
+                    </Text>
                   )}
                   {!series.value && !series.failed && (
-                    <p className="subtle" role="status">
-                      Loading intervals…
-                    </p>
+                    <LoadingPanel label="Loading intervals…" />
                   )}
                   {series.value && (
                     <TrafficChart
@@ -274,7 +291,7 @@ export function Traffic({ api }: { api: Api }) {
                       label={selected.label}
                     />
                   )}
-                  <p className="subtle small">
+                  <Text color="subtle" size="sm">
                     {selected.cacheServed == null
                       ? "Cache-hit share unavailable."
                       : formatCount(selected.cacheServed) +
@@ -290,7 +307,7 @@ export function Traffic({ api }: { api: Api }) {
                             ) +
                             ")."
                           : ".")}
-                  </p>
+                  </Text>
                 </>
               )}
             </section>
@@ -298,14 +315,5 @@ export function Traffic({ api }: { api: Api }) {
         </div>
       )}
     </section>
-  );
-}
-
-function TrafficTotal({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className="subtle small">{label}</dt>
-      <dd>{value}</dd>
-    </div>
   );
 }

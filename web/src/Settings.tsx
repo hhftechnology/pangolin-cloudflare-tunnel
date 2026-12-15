@@ -41,7 +41,7 @@ export function Settings({ ui }: { ui: Ui }) {
           The API token and dashboard password are never shown.
         </Text>
       </div>
-      {s.warnings.length > 0 && (
+      {s.warnings.length > 0 && !ui.dashboardIssue && (
         <Banner type="warning" title="Review configuration warnings">
           <ul className="changes">
             {[...new Set(s.warnings)].map((w) => (
