@@ -178,8 +178,9 @@ func (c *Collector) publish(scopes []Scope, now time.Time, version uint64) {
 	c.pubMu.Unlock()
 	s := &snapshot{views: make(map[string]*View, len(windows))}
 	var rates map[string]counts
+	owners := newOwners(scopes)
 	for _, w := range windows {
-		v := makeView(scopes, c.results[w.key], w, now, rates)
+		v := buildView(scopes, owners, c.results[w.key], w, now, rates)
 		if v == nil {
 			return
 		}

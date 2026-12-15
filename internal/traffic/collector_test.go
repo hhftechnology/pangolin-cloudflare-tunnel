@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -319,6 +320,33 @@ func BenchmarkBuildTree4000Hosts(b *testing.B) {
 	b.ReportAllocs()
 	for range b.N {
 		makeView(scopes, nil, windows[0], now, nil)
+	}
+}
+
+// BenchmarkBuildTree4000HostsWithData builds the hour view for 4,000
+// hostnames that each have a row in every minute bucket.
+func BenchmarkBuildTree4000HostsWithData(b *testing.B) {
+	now := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	from, _ := windows[0].bounds(now)
+	scopes := make([]Scope, 16)
+	data := map[string]zoneData{}
+	for i := range scopes {
+		id := fmt.Sprintf("%032x", i+1)
+		s := Scope{ProfileID: fmt.Sprintf("p%02d", i), ProfileLabel: fmt.Sprintf("Profile %d", i), ZoneID: id, Token: "analytics", Domain: fmt.Sprintf("p%02d.test", i), Hosts: map[string]time.Time{}}
+		z := zoneData{keys: map[[32]byte]bool{sha256.Sum256([]byte(s.Token)): true}, cacheAvailable: true, updated: now}
+		for j := range 250 {
+			host := fmt.Sprintf("h%d.%s", j, s.Domain)
+			s.Hosts[host] = now.Add(-2 * time.Hour)
+			for k := range 60 {
+				z.rows = append(z.rows, Row{Host: host, Start: from.Add(time.Duration(k) * time.Minute), Requests: 3, Bytes: 4096, CacheServed: 1, CacheAvailable: true})
+			}
+		}
+		scopes[i] = s
+		data[id] = z
+	}
+	b.ReportAllocs()
+	for range b.N {
+		makeView(scopes, data, windows[0], now, nil)
 	}
 }
 
