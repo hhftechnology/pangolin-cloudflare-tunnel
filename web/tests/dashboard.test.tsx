@@ -155,7 +155,7 @@ it("filters and searches hostnames", async () => {
   expect(
     within(list)
       .getAllByRole("listitem")
-      .map((li) => li.querySelector(".hostname")?.textContent),
+      .map((li) => within(li).getByTestId("hostname").textContent),
   ).toEqual(["git.example.net", "nas.example.com"]);
   await user.click(screen.getByRole("button", { name: "All" }));
   await user.type(
@@ -694,4 +694,108 @@ it("reviews Access before applying a new hostname and reuses an existing policy"
       },
     ]);
   });
+});
+
+it.each(["apply", "preview"] as const)(
+  "isolates late Access %s completion from a replacement editor",
+  async (stage) => {
+    history.replaceState(null, "", "/#Services");
+    const state = fixture();
+    state.settings.accessSetup = true;
+    let finish: ((response: Response) => void) | undefined;
+    const plan = {
+      id: "preview-1",
+      hostname: "private.example.com",
+      service: "http://fixture:8080",
+      policy: "Staff only",
+      expires: "2026-12-15T03:00:00Z",
+    };
+    const { calls } = setup({
+      state,
+      respond(c) {
+        if (c.path === "/access/policies")
+          return Response.json([{ id: "staff-policy", name: "Staff only" }]);
+        if (c.path === "/access/" + stage)
+          return new Promise<Response>((resolve) => {
+            finish = resolve;
+          });
+        if (c.path === "/access/preview") return Response.json(plan);
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Add protected hostname" }),
+    );
+    await user.type(
+      await screen.findByLabelText("New hostname"),
+      plan.hostname,
+    );
+    await user.type(screen.getByLabelText("HTTP(S) origin"), plan.service);
+    await user.click(
+      screen.getByRole("combobox", { name: "Reusable Allow policy" }),
+    );
+    await user.click(await screen.findByRole("option", { name: plan.policy }));
+    await user.click(
+      screen.getByRole("button", { name: "Preview protection" }),
+    );
+    if (stage === "apply") {
+      await user.click(
+        await screen.findByRole("button", {
+          name: "Create Access app and publish",
+        }),
+      );
+    }
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    const pending = calls.findLast((call) => call.path === "/access/" + stage);
+    expect(pending).toBeDefined();
+    if (stage === "preview") expect(pending?.signal?.aborted).toBe(false);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    if (stage === "preview") expect(pending?.signal?.aborted).toBe(true);
+    else expect(pending?.signal).toBeUndefined();
+
+    await user.click(
+      screen.getAllByRole("button", { name: /^Add hostname$/ })[0]!,
+    );
+    const editor = await screen.findByRole("dialog");
+    const hostname = within(editor).getByLabelText("Hostname");
+    await user.type(hostname, "unsaved.example.com");
+    await act(async () => {
+      finish?.(
+        Response.json(
+          stage === "preview"
+            ? plan
+            : {
+                hostname: plan.hostname,
+                status: "access_and_publication_verified",
+              },
+        ),
+      );
+    });
+    expect(screen.getByRole("dialog")).toBe(editor);
+    expect((hostname as HTMLInputElement).value).toBe("unsaved.example.com");
+  },
+);
+
+it("shows an Access verification issue without counting the host as published", async () => {
+  history.replaceState(null, "", "/#Services");
+  const state = fixture();
+  state.status.hosts = [
+    host({
+      hostname: "managed.example.com",
+      accessManaged: true,
+      accessVerified: false,
+      accessIssue: "Cloudflare verification is unavailable.",
+    }),
+  ];
+  setup({ state });
+  const user = userEvent.setup();
+  expect(await screen.findByText("Cloudflare Access unverified")).toBeDefined();
+  expect(
+    screen.getByText("Cloudflare verification is unavailable."),
+  ).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Published" }));
+  expect(screen.queryByText("managed.example.com")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Needs attention" }));
+  expect(screen.getByText("managed.example.com")).toBeDefined();
 });

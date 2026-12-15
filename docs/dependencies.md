@@ -4,10 +4,11 @@ The dashboard ships as static files embedded in the Go binary. Every
 package below is reviewed for what it replaces and what it adds to the
 download. The service itself uses only the Go standard library.
 
-Sizes were measured with a production build that puts each package in its
-own chunk (`vite build`, minified, gzip as reported by Vite). They are what
-a browser downloads on the first visit; after that the files are cached,
-because their names carry a content hash.
+The package table below is a historical attribution experiment using a
+production build with one chunk per package. Its rounded sizes describe
+that chunk layout, not the current first visit. The default production
+build keeps React in a separate chunk and loads the Access editor only
+when an operator opens it. Files are content-hashed for browser caching.
 
 ## Shipped to the browser
 
@@ -22,14 +23,21 @@ because their names carry a content hash.
 | Dashboard code | `web/src` plus the YADS components it uses. | | 51 kB | 15 kB |
 | Styles | Tailwind output for the classes in use, plus YADS tokens. | | 122 kB | 20 kB |
 
-Total JavaScript: about 432 kB minified, 137 kB gzip. Styles: 20 kB gzip.
+Historical attribution build: about 432 kB minified / 137 kB gzip for
+all its JavaScript, and about 20 kB gzip CSS. That experiment predates
+the current Access editor split. Do not compare the attribution total
+directly with the default build's initial transfer.
+
+Current default production build (Vite-reported gzip, decimal kB, fonts
+excluded): 133.91 kB initial JavaScript, 19.59 kB CSS, and
+27.04 kB additional JavaScript when opening the Access editor.
 
 ### Fonts
 
 | Package | Why | Download |
 | --- | --- | --- |
-| `@fontsource/inter` | The YADS text face, served from the binary, so the page loads nothing from other sites (the Content Security Policy allows only `'self'`). | About 24 kB per weight (400, 600, 700) for Latin text, as WOFF2. Other scripts load only when a page uses them. |
-| `@fontsource-variable/geist-mono` | The YADS monospace face, for hostnames, IDs and URLs. | About 23 kB for Latin text, one variable file. |
+| `@fontsource/inter` | The YADS text face, served from the binary. Replaces a hosted font download; a system font would be smaller but would not preserve the existing YADS typography and metrics. | About 24 kB per weight (400, 600, 700) for Latin text, as WOFF2. Other scripts load only when a page uses them. |
+| `@fontsource-variable/geist-mono` | The YADS monospace face, for hostnames, IDs and URLs. A local variable font replaces external font requests and multiple static weights. | About 23 kB for Latin text, one variable file. |
 
 ## Used only to build and test
 
@@ -46,13 +54,15 @@ None of these reach the image or the browser.
 
 ## Checking the numbers again
 
-From `web/`, build with one chunk per package and read Vite's size report:
+From `web/`, verify the default production size and read Vite's report:
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm exec vite build --outDir /tmp/pct-measure --emptyOutDir
 ```
 
-The normal build already splits React into its own chunk. To see every
+Add the JavaScript files referenced by the built index (including its runtime
+and React modulepreloads), count CSS separately, and list the lazy Access
+editor separately. To measure package attribution instead, show every
 package separately, add one `codeSplitting.groups` entry per package in a
 copy of `vite.config.ts`, as in the `react` group already there.

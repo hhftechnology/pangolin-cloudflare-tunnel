@@ -23,6 +23,7 @@ import {
   settle,
   waitForPolls,
 } from "./e2e";
+import { createPangolinResource } from "./pangolin-resource";
 
 const label = process.env.WALKTHROUGH_LABEL ?? "fakes";
 const fakes = process.env.WALKTHROUGH_FAKES === "1";
@@ -174,8 +175,11 @@ test(`walkthrough (${label})`, async ({ page, baseURL }, info) => {
         await expect(hostRow(page, host)).toHaveCount(0, { timeout: 60_000 });
       });
     } finally {
-      if (id) await api.deleteResource(id);
-      await api.dispose();
+      try {
+        if (id) await api.deleteResource(id);
+      } finally {
+        await api.dispose();
+      }
     }
   }
 
@@ -249,7 +253,7 @@ async function firstPublished(page: Page) {
     .getByRole("listitem")
     .filter({ hasText: "Published" });
   await expect(rows.first()).toBeVisible();
-  const names = await rows.locator(".hostname").allTextContents();
+  const names = await rows.getByTestId("hostname").allTextContents();
   const host = names.map((n) => n.trim()).find((n) => !n.startsWith("*"));
   expect(host, "a published hostname that is not a wildcard").toBeDefined();
   return host!;
@@ -280,22 +284,8 @@ async function pangolinSession(base: string) {
   const { sites } = await call("GET", `/org/${org}/sites`);
   const siteId = sites[0].siteId as number;
   return {
-    async createResource(name: string) {
-      const res = await call("PUT", `/org/${org}/resource`, {
-        name,
-        subdomain: name,
-        domainId: "domain1",
-        mode: "http",
-      });
-      await call("PUT", `/resource/${res.resourceId}/target`, {
-        siteId,
-        ip: "10.20.30.40",
-        port: 8080,
-        method: "http",
-        enabled: true,
-      });
-      return res.resourceId as number;
-    },
+    createResource: (name: string) =>
+      createPangolinResource(call, org, siteId, name),
     deleteResource: (id: number) => call("DELETE", `/resource/${id}`),
     dispose: () => context.dispose(),
   };

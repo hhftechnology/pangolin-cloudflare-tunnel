@@ -805,9 +805,12 @@ func TestOtherRules(t *testing.T) {
 	}
 
 	desired := []cloudflare.IngressRule{{Hostname: "a.example.com", Service: "https://traefik:443"}, {Service: "http_status:404"}}
-	merged := Arrange(desired, got, current)
-	// The /admin route comes before any whole-hostname route.
-	if names := hostNames(merged); !slices.Equal(names, []string{"nas.example.com", "a.example.com", "ssh.example.com", ""}) {
+	merged, err := Arrange(desired, got, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The existing priority of every retained route stays stable.
+	if names := hostNames(merged); !slices.Equal(names, []string{"a.example.com", "ssh.example.com", "nas.example.com", ""}) {
 		t.Errorf("merged %v", names)
 	}
 	if hostNames(desired)[1] != "" {
@@ -848,7 +851,7 @@ func TestSyncKeepsRoutesAddedOutside(t *testing.T) {
 	if _, err := e.SyncNow(ctx, TriggerManual); err != nil {
 		t.Fatal(err)
 	}
-	if got := cf.hostnames(); !slices.Equal(got, []string{"a.example.com", "ssh.example.com"}) {
+	if got := cf.hostnames(); !slices.Equal(got, []string{"ssh.example.com", "a.example.com"}) {
 		t.Fatalf("ingress %v", got)
 	}
 	calls := cf.takeCalls()

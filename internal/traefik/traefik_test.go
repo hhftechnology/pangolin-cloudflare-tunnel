@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -300,6 +301,9 @@ func TestPangolinRejectsBadDocuments(t *testing.T) {
 		`{"error":"unavailable"}`, `{"message":"Internal Server Error"}`,
 		`{"http":null}`, `{"http":[]}`, `{"http":{"routers":null}}`, `{"http":{"routers":[]}}`,
 		`{"http":{"routers":{"a":{"rule":""}}}}`, `{"http":{},"error":"partial"}`,
+		`{"http":{"routers":{"a":{"rule":"Host(\"a.example.com\")"}}}}`,
+		`{"http":{"routers":{"a":{"rule":"Host(\"a.example.com\")","entryPoints":[]}}}}`,
+		`{"http":{"routers":{"a":{"rule":"Host(\"a.example.com\")","entryPoints":["websecure"," "]}}}}`,
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
 		if _, err := NewPangolinClient(srv.URL, "").Routers(context.Background()); err == nil {
@@ -353,7 +357,7 @@ func TestPangolinWithNoResources(t *testing.T) {
 }
 
 // Whatever Pangolin answers, the parser either refuses it or returns only
-// routers with a name and a rule. It never returns an empty list for a
+// routers with a name, a rule, and explicit nonblank entrypoints. It never returns an empty list for a
 // document it did not understand.
 func FuzzParsePangolinConfig(f *testing.F) {
 	for _, seed := range []string{
@@ -372,7 +376,8 @@ func FuzzParsePangolinConfig(f *testing.F) {
 			return
 		}
 		for name, r := range routers {
-			if name == "" || r.Rule == "" {
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(r.Rule) == "" || len(r.EntryPoints) == 0 ||
+				slices.ContainsFunc(r.EntryPoints, func(ep string) bool { return strings.TrimSpace(ep) == "" }) {
 				t.Fatalf("router %q with rule %q accepted from %q", name, r.Rule, body)
 			}
 		}

@@ -391,20 +391,27 @@ func TestRules(t *testing.T) {
 func TestBodyLimitsAndContentType(t *testing.T) {
 	h := newHarness(t, testConfig("password", password), nil)
 	h.login()
-	req, _ := http.NewRequest("PUT", h.srv.URL+"/api/pause", strings.NewReader(`{"paused":true}`))
-	req.Header.Set(csrfHeader, h.csrf)
-	req.Header.Set("Content-Type", "text/plain")
-	resp, _ := h.client.Do(req)
-	if resp.StatusCode != 415 {
-		t.Errorf("text/plain %d", resp.StatusCode)
+	status := func(method, path, contentType, body string) int {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, h.srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(csrfHeader, h.csrf)
+		req.Header.Set("Content-Type", contentType)
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := status(http.MethodPut, "/api/pause", "text/plain", `{"paused":true}`); got != http.StatusUnsupportedMediaType {
+		t.Errorf("text/plain %d", got)
 	}
 	big := `{"hostname":"` + strings.Repeat("a", maxBody) + `"}`
-	req, _ = http.NewRequest("POST", h.srv.URL+"/api/rules", strings.NewReader(big))
-	req.Header.Set(csrfHeader, h.csrf)
-	req.Header.Set("Content-Type", "application/json")
-	resp, _ = h.client.Do(req)
-	if resp.StatusCode != 400 {
-		t.Errorf("big body %d", resp.StatusCode)
+	if got := status(http.MethodPost, "/api/rules", "application/json", big); got != http.StatusBadRequest {
+		t.Errorf("big body %d", got)
 	}
 	if resp, _ := h.do("GET", "/api/nope", nil, nil); resp.StatusCode != 404 {
 		t.Errorf("unknown api %d", resp.StatusCode)

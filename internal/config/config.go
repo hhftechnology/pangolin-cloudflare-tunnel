@@ -227,7 +227,11 @@ func (l *loader) boolean(key string, def bool) bool {
 	}
 	v, err := strconv.ParseBool(raw)
 	if err != nil {
-		l.warn("%s=%q is not a boolean, using %t", key, raw, def)
+		if l.err == nil {
+			l.err = fmt.Errorf("%s must be a boolean", key)
+		}
+		// LoadFrom discards the result when a boolean is invalid. This
+		// value is only used to complete construction of that result.
 		return def
 	}
 	return v

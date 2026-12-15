@@ -257,6 +257,8 @@ func (c *Cloudflare) dns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method {
+	case http.MethodGet:
+		cfWrite(w, 200, c.records[zone][i], nil)
 	case http.MethodPut:
 		var rec cloudflare.DNSRecord
 		if json.NewDecoder(r.Body).Decode(&rec) != nil {

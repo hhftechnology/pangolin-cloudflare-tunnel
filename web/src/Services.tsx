@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { Component, lazy, Suspense, useState, type ReactNode } from "react";
 import {
   LayoutDashboard,
   Pencil,
@@ -22,6 +22,7 @@ import {
 import { InputGroup } from "../yads/components/Input";
 import {
   Badge,
+  Banner,
   Button,
   checked,
   Empty,
@@ -36,12 +37,45 @@ const AccessEditor = lazy(() =>
   import("./AccessEditor").then((module) => ({ default: module.AccessEditor })),
 );
 
+class AccessDialogBoundary extends Component<
+  { children: ReactNode; close: () => void },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="stack">
+        <Banner type="danger" title="Access setup could not be loaded" />
+        <p>
+          Reload to try again, or close this dialog to keep using the dashboard.
+        </p>
+        <div className="line">
+          <Button appearance="secondary" onClick={this.props.close}>
+            Close setup
+          </Button>
+          <Button onClick={() => window.location.reload()}>Reload page</Button>
+        </div>
+      </div>
+    );
+  }
+}
+
 function openAccessEditor(ui: Ui, pending?: Host) {
-  ui.show(
+  ui.showScoped(
     pending ? "Resume protected hostname" : "Protect a new hostname",
-    <Suspense fallback={<p role="status">Loading Access setup…</p>}>
-      <AccessEditor ui={ui} pending={pending} />
-    </Suspense>,
+    (close) => (
+      <AccessDialogBoundary close={close}>
+        <Suspense fallback={<p role="status">Loading Access setup…</p>}>
+          <AccessEditor ui={{ ...ui, close }} pending={pending} />
+        </Suspense>
+      </AccessDialogBoundary>
+    ),
   );
 }
 
@@ -171,7 +205,9 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
   return (
     <li className="row host-row">
       <div className="stack tight-stack">
-        <strong className="hostname">{h.hostname}</strong>
+        <strong className="hostname" data-testid="hostname">
+          {h.hostname}
+        </strong>
         <div className="line tight">
           <Badge color={h.source === "manual" ? "violet" : "blue"}>
             {sourceLabel[h.source]}
@@ -191,8 +227,8 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
           {h.accessManaged && (
             <Badge color="neutral" startIcon={Shield}>
               {h.accessVerified
-                ? "Cloudflare Access configured"
-                : "Cloudflare Access pending"}
+                ? "Cloudflare Access verified"
+                : "Cloudflare Access unverified"}
             </Badge>
           )}
           {h.override && <Badge color="amber">Customized</Badge>}
@@ -210,6 +246,9 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
           {dns && <StatusBadge tone={dns[1]}>{dns[0]}</StatusBadge>}
         </div>
         {h.reason && <span className="subtle small">{h.reason}</span>}
+        {h.accessIssue && h.accessIssue !== h.reason && (
+          <span className="subtle small">{h.accessIssue}</span>
+        )}
       </div>
       <div className="line tight row-actions">
         {h.accessManaged &&

@@ -22,7 +22,11 @@ export const statusLabel: Record<HostStatus, [string, Tone]> = {
  * done.
  */
 export function isPublished(h: Host) {
-  return h.status === "published" && h.route === "live";
+  return (
+    h.status === "published" &&
+    h.route === "live" &&
+    (!h.accessManaged || h.accessVerified === true)
+  );
 }
 
 export function hostStatus(h: Host): [string, Tone] {
@@ -66,6 +70,7 @@ export function needsAttention(h: Host) {
     h.status === "invalid" ||
     h.status === "router-disabled" ||
     (h.status === "published" && h.route === "failed") ||
+    (h.accessManaged === true && !!h.accessIssue) ||
     h.dns === "conflict" ||
     h.dns === "error"
   );

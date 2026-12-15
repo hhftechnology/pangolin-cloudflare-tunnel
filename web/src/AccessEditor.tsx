@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Ui } from "./App";
 import {
   errorText,
@@ -19,6 +19,16 @@ export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
     service: pending?.service ?? "",
     policyId: pending?.accessPolicyId ?? "",
   });
+
+  const lifetime = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => {
+      controller.abort();
+      lifetime.current = undefined;
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -70,15 +80,22 @@ export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
         submit="Create Access app and publish"
         cancel={() => setReview(undefined)}
         action={async () => {
+          const signal = lifetime.current?.signal;
+          if (!signal || signal.aborted) return;
           try {
+            // Applying is journaled server-side. Dismissing the editor must
+            // not abort the write; only its UI effects belong to this modal.
             await ui.api.applyAccess(review.id);
           } catch (e) {
-            setReview(undefined);
+            if (signal.aborted) return;
             await ui.refresh();
-            throw e;
+            if (!signal.aborted) {
+              setReview(undefined);
+              throw e;
+            }
+            return;
           }
-          ui.close();
-          await ui.refresh();
+          if (!signal.aborted) ui.close();
         }}
       >
         <p>
@@ -111,14 +128,20 @@ export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
         if (!policies.some((p) => p.id === next.policyId)) {
           throw new Error("Select an eligible reusable Allow policy.");
         }
+        const signal = lifetime.current?.signal;
+        if (!signal || signal.aborted) return;
         setInput(next);
-        setReview(
-          await ui.api.previewAccess(
+        try {
+          const preview = await ui.api.previewAccess(
             next.hostname,
             next.service,
             next.policyId,
-          ),
-        );
+            signal,
+          );
+          if (!signal.aborted) setReview(preview);
+        } catch (e) {
+          if (!signal.aborted) throw e;
+        }
       }}
     >
       <p className="subtle">

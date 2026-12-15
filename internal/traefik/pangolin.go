@@ -83,7 +83,8 @@ func parsePangolinConfig(body []byte) (map[string]Router, error) {
 		return nil, errBadPangolinConfig
 	}
 	for name, r := range routers {
-		if name == "" || strings.TrimSpace(r.Rule) == "" {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(r.Rule) == "" || len(r.EntryPoints) == 0 ||
+			slices.ContainsFunc(r.EntryPoints, func(ep string) bool { return strings.TrimSpace(ep) == "" }) {
 			return nil, errBadPangolinConfig
 		}
 	}

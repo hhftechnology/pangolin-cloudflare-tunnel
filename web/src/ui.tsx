@@ -1,4 +1,10 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import {
   CircleCheck,
   CircleMinus,
@@ -91,6 +97,13 @@ export function Form({
 }: FormProps) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   async function run(task: () => Promise<void>) {
     if (busy) return;
     setError("");
@@ -98,9 +111,9 @@ export function Form({
     try {
       await task();
     } catch (e) {
-      setError(errorText(e));
+      if (mounted.current) setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
   return (

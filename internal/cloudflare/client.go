@@ -461,8 +461,8 @@ func SameIngress(a, b []IngressRule) bool {
 	if len(a) == 0 && len(b) == 0 {
 		return true
 	}
-	x, errA := json.Marshal(a)
-	y, errB := json.Marshal(b)
+	x, errA := CanonicalIngress(a)
+	y, errB := CanonicalIngress(b)
 	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
@@ -479,28 +479,71 @@ type DNSRecord struct {
 	Settings json.RawMessage `json:"settings,omitempty"`
 }
 
-const maxDNSPages = 500
+const (
+	dnsPageSize = 100
+	maxDNSPages = 500
+)
 
-// DNSRecords returns every record in the zone, following pagination.
+// DNSRecords returns the complete zone snapshot or an error. Partial data
+// would turn existing records into apparently unused names during planning.
 func (c *Client) DNSRecords(ctx context.Context, zoneID string) ([]DNSRecord, error) {
 	path, err := dnsPath(zoneID)
 	if err != nil {
 		return nil, err
 	}
 	var all []DNSRecord
+	var first *pageInfo
+	seen := make(map[string]bool)
 	for page := 1; page <= maxDNSPages; page++ {
 		var batch []DNSRecord
-		q := url.Values{"page": {strconv.Itoa(page)}, "per_page": {"100"}}
+		q := url.Values{"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(dnsPageSize)}}
 		info, err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, &batch)
 		if err != nil {
 			return nil, err
 		}
+		if page == 1 {
+			first = info
+		}
+		if (info == nil) != (first == nil) || len(batch) > dnsPageSize {
+			return nil, ErrInvalidResponse
+		}
+		last := len(batch) < dnsPageSize // bounded fallback for omitted metadata
+		if info != nil {
+			last, err = dnsPageEnd(page, len(all), len(batch), info, first)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, record := range batch {
+			if !validID.MatchString(record.ID) || seen[record.ID] {
+				return nil, ErrInvalidResponse
+			}
+			seen[record.ID] = true
+		}
 		all = append(all, batch...)
-		if info == nil || info.TotalPages <= page || len(batch) == 0 {
+		if last {
 			return all, nil
 		}
 	}
 	return nil, errors.New("cloudflare returned too many pages of DNS records")
+}
+
+func dnsPageEnd(page, before, count int, info, first *pageInfo) (bool, error) {
+	if info.Page != page || info.PerPage < 1 || info.PerPage > dnsPageSize ||
+		info.Count != count || info.TotalCount < 0 || info.TotalCount > dnsPageSize*maxDNSPages ||
+		info.PerPage != first.PerPage || info.TotalCount != first.TotalCount || info.TotalPages != first.TotalPages {
+		return false, ErrInvalidResponse
+	}
+	pages := max(1, (info.TotalCount+info.PerPage-1)/info.PerPage)
+	// Providers use either zero or one total page for an empty zone.
+	if info.TotalPages != pages && !(info.TotalCount == 0 && info.TotalPages == 0) {
+		return false, ErrInvalidResponse
+	}
+	remaining := info.TotalCount - before
+	if pages > maxDNSPages || page > pages || remaining < 0 || count != min(info.PerPage, remaining) {
+		return false, ErrInvalidResponse
+	}
+	return page == pages && before+count == info.TotalCount, nil
 }
 
 // CreateDNS creates a record and returns it with its ID.

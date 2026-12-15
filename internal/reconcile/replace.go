@@ -39,6 +39,36 @@ func sameAddress(a, b cloudflare.DNSRecord, includeID bool) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+// verifyDNSMutation checks the identity and settings of the record behind
+// the ID immediately before an ordinary update or delete. Cloudflare does
+// not offer a conditional mutation here; do not retry a stale operation.
+func verifyDNSMutation(ctx context.Context, cf Provider, change DNSChange) error {
+	if change.base.ID == "" || change.base.ID != change.RecordID {
+		return errors.New("DNS change lacks its original record snapshot")
+	}
+	type reader interface {
+		DNSRecord(context.Context, string, string) (cloudflare.DNSRecord, error)
+	}
+	if lookup, ok := cf.(reader); ok {
+		record, err := lookup.DNSRecord(ctx, change.ZoneID, change.RecordID)
+		if err != nil {
+			return fmt.Errorf("verify DNS before changing the record: %w", err)
+		}
+		if sameAddress(change.base, record, true) {
+			return nil
+		}
+	} else {
+		records, err := addressRecords(ctx, cf, change)
+		if err != nil {
+			return fmt.Errorf("verify DNS before changing the record: %w", err)
+		}
+		if slices.ContainsFunc(records, func(r cloudflare.DNSRecord) bool { return sameAddress(change.base, r, true) }) {
+			return nil
+		}
+	}
+	return errors.New("DNS record changed since planning; left untouched")
+}
+
 // missingOriginals validates all same-name address records against the
 // expected snapshot. It never interprets an unrelated record as ours.
 func missingOriginals(original, found []cloudflare.DNSRecord, allowedMissing int) ([]cloudflare.DNSRecord, bool) {

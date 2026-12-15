@@ -107,15 +107,15 @@ A read-only view of the configuration, with the environment variable behind each
 - **If Pangolin or Traefik can't be read, nothing in Cloudflare changes.** Earlier versions could treat a failed read as "no resources" and remove every route.
 - Tunnel routes are written first, then DNS. A failed step is retried on the next poll, and the dashboard shows which one failed.
 - Routes you add to the tunnel by hand in Cloudflare stay, together with their DNS records. The service only changes and removes routes it published itself, and routes that point at `TRAEFIK_SERVICE_ENDPOINT`, which covers the ones version 1.x made. Other tunnel settings, such as WARP routing, are kept too. The preview in **Activity** lists the routes it leaves alone.
-- DNS cleanup only deletes CNAMEs that point at this tunnel and that no route uses any more. A record that points elsewhere, a CNAME to another tunnel included, is replaced when `DNS_OVERWRITE=true` (the default, as before), or left alone and shown as a conflict when it is `false`. A name with both an A and an AAAA record has the new CNAME created only after both are removed, and the old records are put back if that fails.
+- DNS cleanup only deletes CNAMEs that point at this tunnel and that no route uses any more. A record that points elsewhere, a CNAME to another tunnel included, is replaced when `DNS_OVERWRITE=true` (the default, as before), or left alone and shown as a conflict when it is `false`. Updates and deletes recheck the identified record immediately before writing and skip it if it changed. Cloudflare does not offer a conditional mutation for this check. An A/AAAA pair is converted in the provider-required order; ambiguous failures are read back before any rollback.
 - The service reads the tunnel's routes again just before it writes them. If someone changed a route in Cloudflare in the meantime, it plans again from the new list instead of overwriting it.
-- Routes are ordered the way `cloudflared` matches them, first match wins: exact hostnames, then path routes, then wildcards, then the catch-all, which always stays last. A hand-made catch-all, such as a custom 404 service, is kept.
+- Cloudflared uses the first matching route. A sync keeps existing rule priority, including overlapping global and wildcard paths, and keeps a custom catch-all last. A new route is held if it cannot be inserted without changing that priority.
 - If a DNS zone can't be read, that zone is left alone and retried on the next poll, and the dashboard says so. If writing the routes fails, no DNS change is made in that sync.
 
 ### Safeguards
 
 - **Removal limit:** a sync that would remove more than `SYNC_MAX_REMOVE_PERCENT` of the published hostnames (50% by default, at least 3) is held back and shown in **Activity**. **Sync now** applies it anyway. Set `0` to turn the limit off.
-- **Dry run:** with `DRY_RUN=true` the service plans every sync and shows it in **Activity**, but changes nothing in Cloudflare. Use it to try new settings on a live tunnel.
+- **Dry run:** with `DRY_RUN=true` the service plans every sync and shows it in **Activity**, but changes nothing in Cloudflare. Use it to try new settings on a live tunnel. An explicit invalid boolean stops startup instead of silently using a default.
 - **Strict reading:** an answer from Pangolin, Traefik or Cloudflare that doesn't have the expected shape is treated as an error, so nothing is removed because of a bad read. Reads are retried with a short backoff, and every request has a timeout.
 - **Pause:** **Pause** stops syncing at once, including a sync already waiting to start.
 

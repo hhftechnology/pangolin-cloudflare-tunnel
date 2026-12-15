@@ -77,6 +77,8 @@ type Host struct {
 	PangolinUI     bool                `json:"pangolinUI"`
 	AccessManaged  bool                `json:"accessManaged,omitempty"`
 	AccessVerified bool                `json:"accessVerified,omitempty"`
+	AccessIssue    string              `json:"accessIssue,omitempty"`
+	accessOverlap  string              // overlapping reservation detected in router discovery
 	AccessPolicyID string              `json:"accessPolicyId,omitempty"`
 	Override       *store.HostOverride `json:"override,omitempty"`
 	DNS            string              `json:"dns,omitempty"`
@@ -97,7 +99,7 @@ type DNSChange struct {
 	// one being repointed. They are removed first, because a CNAME cannot
 	// share its name, and put back if the repoint fails.
 	Remove []cloudflare.DNSRecord `json:"remove,omitempty"`
-	base   cloudflare.DNSRecord   // original value behind RecordID, for verified replacement
+	base   cloudflare.DNSRecord   // original value behind RecordID, for verified mutation
 }
 
 // Plan is the difference between the desired and the current state.
@@ -159,10 +161,12 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 	// Reservations suppress automatic publication even if a router appears mid-review.
 	for name, access := range st.Access {
 		h := add(Host{Hostname: name, Source: "manual", RuleID: access.Marker, Service: access.Service,
-			AccessManaged: true, AccessVerified: access.Published, AccessPolicyID: access.PolicyID})
+			AccessManaged: true, AccessPolicyID: access.PolicyID})
 		classify(cfg, h, !access.Published || !access.Ready())
 		if !access.Published {
 			h.Reason = "Protected publication is on hold until Access, ingress and DNS are verified"
+		} else {
+			h.AccessIssue = "Waiting to verify Cloudflare Access enforcement"
 		}
 	}
 
@@ -200,6 +204,17 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 			h, isNew := byName[name], false
 			if h == nil {
 				h, isNew = add(Host{Hostname: name, Source: source, Service: cfg.TraefikServiceEndpoint}), true
+			}
+			for reserved := range st.Access {
+				if cloudflare.AccessOverlap(name, reserved) && (h.accessOverlap == "" || reserved < h.accessOverlap) {
+					h.accessOverlap = reserved
+				}
+			}
+			if h.accessOverlap != "" {
+				if !h.AccessManaged {
+					h.Status, h.Reason = StatusShadowed, "overlaps a protected Cloudflare Access hostname"
+				}
+				continue
 			}
 			if h.Source == "manual" {
 				if h.Status == StatusPublished || h.Status == StatusDisabled {
@@ -490,7 +505,7 @@ func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Hos
 			if r.Type == "CNAME" && strings.EqualFold(r.Content, target) && !wanted[name] && !keptCovers(keptNames, name) {
 				changes = append(changes, DNSChange{
 					Action: "delete", ZoneID: zone.ID, Zone: zone.Domain, Name: name, RecordID: r.ID,
-					Type: r.Type, From: r.Content, Reason: "no longer published",
+					Type: r.Type, From: r.Content, Reason: "no longer published", base: r,
 				})
 			}
 		}
@@ -542,6 +557,7 @@ func planHost(cfg *config.Config, zone config.Zone, host, target string, existin
 		if ours || cfg.DNSOverwrite {
 			c := base
 			c.Action, c.RecordID, c.From = "update", r.ID, r.Type+" "+r.Content
+			c.base = r
 			c.Reason = map[bool]string{true: "turn on the Cloudflare proxy", false: "point the record at this tunnel"}[ours]
 			return []DNSChange{c}
 		}
@@ -658,7 +674,7 @@ func mergeManagedIngress(cfg *config.Config, desired, current []cloudflare.Ingre
 		if wanted.OriginRequest != nil {
 			owned = *wanted.OriginRequest
 		}
-		if len(owned.Access) > 0 {
+		if len(owned.Access) > 0 && !sameAccessGate(origin.Access, owned.Access) {
 			origin.Access = owned.Access
 		}
 		origin.HTTPHostHeader, origin.OriginServerName = owned.HTTPHostHeader, owned.OriginServerName
@@ -704,37 +720,83 @@ func sameService(s string) string {
 	return strings.TrimRight(strings.ToLower(strings.TrimSpace(s)), "/")
 }
 
-// Arrange builds the ingress list the tunnel gets: the managed routes from
-// desired, then extra (routes kept from Cloudflare), ordered so that no rule
-// is hidden by a broader one, then a catch-all. cloudflared uses the first
-// rule that matches, so a route with a path comes before the whole hostname,
-// an exact hostname before any wildcard, and a narrower wildcard before a
-// broader one. Rules of the same rank keep their order. The catch-all is the
-// one the tunnel has, so a custom one stays, or a 404 when it has none.
-func Arrange(desired, extra, current []cloudflare.IngressRule) []cloudflare.IngressRule {
+// sameAccessGate compares the fields that enforce the JWT check. Keep
+// the provider's original object when that check already matches.
+func sameAccessGate(existing, wanted json.RawMessage) bool {
+	var a, b cloudflare.AccessOrigin
+	return json.Unmarshal(existing, &a) == nil && json.Unmarshal(wanted, &b) == nil &&
+		a.Required == b.Required && a.TeamName == b.TeamName && slices.Equal(a.AUDTag, b.AUDTag)
+}
+
+// Arrange retains the existing relative priority of all surviving rules.
+// New whole-host rules must come after overlapping paths and narrower hosts,
+// but before broader pathless rules that would otherwise hide them. If both
+// constraints cannot be met without reordering live rules, hold the plan.
+func Arrange(desired, extra, current []cloudflare.IngressRule) ([]cloudflare.IngressRule, error) {
 	n := len(desired) - 1
-	body := make([]cloudflare.IngressRule, 0, n+len(extra)+1)
-	body = append(body, desired[:n]...)
-	body = append(body, extra...)
-	slices.SortStableFunc(body, func(a, b cloudflare.IngressRule) int {
+	candidates := slices.Concat(desired[:n], extra)
+	slices.SortStableFunc(candidates, func(a, b cloudflare.IngressRule) int {
 		if c := cmp.Compare(rank(a), rank(b)); c != 0 {
 			return c
 		}
-		// Pathless rules for different hostnames never match the same
-		// request, so sorting them by name only keeps the list steady.
-		// Path rules keep the order they were written in.
 		if a.Path == "" && b.Path == "" {
 			return cmp.Compare(a.Hostname, b.Hostname)
 		}
 		return 0
 	})
+	key := func(r cloudflare.IngressRule) [2]string {
+		return [2]string{config.NormalizeHost(r.Hostname), r.Path}
+	}
+	indexes := map[[2]string][]int{}
+	for i, r := range candidates {
+		k := key(r)
+		indexes[k] = append(indexes[k], i)
+	}
+	body := make([]cloudflare.IngressRule, 0, len(candidates)+1)
+	used := make([]bool, len(candidates))
+	for _, r := range current {
+		k := key(r)
+		waiting := indexes[k]
+		if len(waiting) == 0 {
+			continue
+		}
+		i := waiting[0]
+		indexes[k] = waiting[1:]
+		used[i] = true
+		body = append(body, candidates[i])
+	}
+	for i, r := range candidates {
+		if used[i] {
+			continue
+		}
+		// Path rules come from the existing configuration in production;
+		// when bootstrapping a new list, deterministic specificity applies.
+		lower, upper := 0, len(body)
+		for j, prior := range body {
+			a, b := config.NormalizeHost(prior.Hostname), config.NormalizeHost(r.Hostname)
+			if a != "" && b != "" && !cloudflare.AccessOverlap(a, b) && !cloudflare.AccessOverlap(b, a) {
+				continue
+			}
+			if prior.Path != "" && r.Path == "" {
+				lower = max(lower, j+1)
+			} else if rank(prior) > rank(r) {
+				upper = min(upper, j)
+			} else {
+				lower = max(lower, j+1)
+			}
+		}
+		if lower > upper {
+			return nil, fmt.Errorf("cannot add route for %s without changing the priority of overlapping tunnel rules", r.Hostname)
+		}
+		body = slices.Insert(body, upper, r)
+	}
 	catchAll := desired[n]
 	if len(current) > 0 {
 		if last := current[len(current)-1]; last.Hostname == "" && last.Path == "" && last.Service != "" {
 			catchAll = last
 		}
 	}
-	return append(body, catchAll)
+	return append(body, catchAll), nil
 }
 
 // rank orders ingress rules from the most specific to the least.
@@ -792,6 +854,9 @@ func canonical(rules []cloudflare.IngressRule) string {
 		}
 		norm[i] = r
 	}
-	b, _ := json.Marshal(norm)
+	b, err := cloudflare.CanonicalIngress(norm)
+	if err != nil {
+		return ""
+	}
 	return string(b)
 }

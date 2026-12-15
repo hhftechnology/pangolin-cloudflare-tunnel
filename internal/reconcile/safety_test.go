@@ -36,7 +36,12 @@ func writes(calls []string) []string {
 // A Pangolin answer that is not a full Traefik configuration must never be
 // read as "no routers": that would remove every published hostname.
 func TestBadPangolinAnswerChangesNothing(t *testing.T) {
-	for _, body := range []string{`{"error":"unavailable"}`, `{"http":null}`, `{"http":{"routers":null}}`, `{"http":{"routers":[]}}`, `[]`, ``} {
+	for _, body := range []string{
+		`{"error":"unavailable"}`, `{"http":null}`, `{"http":{"routers":null}}`, `{"http":{"routers":[]}}`, `[]`, ``,
+		`{"http":{"routers":{"1-Grafana-router":{"rule":"Host(\"grafana.example.com\")"}}}}`,
+		`{"http":{"routers":{"1-Grafana-router":{"rule":"Host(\"grafana.example.com\")","entryPoints":[]}}}}`,
+		`{"http":{"routers":{"1-Grafana-router":{"rule":"Host(\"grafana.example.com\")","entryPoints":[" "]}}}}`,
+	} {
 		t.Run(body, func(t *testing.T) {
 			var answer atomic.Value
 			answer.Store(`{"http":{"routers":{"1-Grafana-router":{"rule":"Host(` + "`grafana.example.com`" + `)","entryPoints":["websecure"]}}}}`)
@@ -54,6 +59,10 @@ func TestBadPangolinAnswerChangesNothing(t *testing.T) {
 			if got := cf.hostnames(); !slices.Equal(got, []string{"grafana.example.com"}) {
 				t.Fatalf("ingress %v", got)
 			}
+			publishedDNS := slices.Clone(cf.records["zone1"])
+			if len(publishedDNS) != 1 || publishedDNS[0].Name != "grafana.example.com" {
+				t.Fatalf("DNS not published: %+v", publishedDNS)
+			}
 			cf.takeCalls()
 
 			answer.Store(body)
@@ -63,6 +72,9 @@ func TestBadPangolinAnswerChangesNothing(t *testing.T) {
 			}
 			if got := cf.hostnames(); !slices.Equal(got, []string{"grafana.example.com"}) {
 				t.Fatalf("ingress %v", got)
+			}
+			if !slices.EqualFunc(publishedDNS, cf.records["zone1"], sameRecord) {
+				t.Fatalf("DNS changed: %+v", cf.records["zone1"])
 			}
 		})
 	}
@@ -120,7 +132,7 @@ func TestKeepsPathRoutesAndCatchAll(t *testing.T) {
 	publish(t, e, src, router("nas", "Host(`nas.example.com`)"), router("b", "Host(`b.example.com`)"))
 	want := []cloudflare.IngressRule{
 		{Hostname: "nas.example.com", Path: "/admin", Service: "http://10.0.0.8:5000"},
-		{Hostname: "b.example.com"}, {Hostname: "nas.example.com"},
+		{Hostname: "nas.example.com"}, {Hostname: "b.example.com"},
 		{Service: "http_status:503"},
 	}
 	got := cf.ingress
@@ -266,7 +278,7 @@ func TestRouteAddedDuringSyncSurvives(t *testing.T) {
 		f.ingress = append([]cloudflare.IngressRule{{Hostname: "ssh.example.com", Service: "ssh://10.0.0.5:22"}}, f.ingress...)
 	}
 	publish(t, e, src, router("a", "Host(`a.example.com`)"))
-	if got := cf.hostnames(); !slices.Equal(got, []string{"a.example.com", "ssh.example.com"}) {
+	if got := cf.hostnames(); !slices.Equal(got, []string{"ssh.example.com", "a.example.com"}) {
 		t.Fatalf("ingress %v", got)
 	}
 }
@@ -425,7 +437,10 @@ func FuzzArrange(f *testing.F) {
 			}
 		}
 		desired = append(desired, cloudflare.IngressRule{Service: "http_status:404"})
-		out := Arrange(desired, extra, nil)
+		out, err := Arrange(desired, extra, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(out) != len(desired)+len(extra) {
 			t.Fatalf("got %d rules from %d", len(out), len(desired)+len(extra))
 		}

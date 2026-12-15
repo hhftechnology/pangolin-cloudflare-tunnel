@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -224,17 +225,25 @@ func (e *Engine) ApplyAccess(ctx context.Context, expected store.AccessEnrollmen
 		return err
 	}
 	// A fresh recheck minted a new marker before any journal exists.
-	if !live.Attempted {
+	if !live.Attempted && e.store.Snapshot().Access[live.Hostname].Marker == "" {
 		live.Marker = expected.Marker
 	}
 	if live != expected {
 		return errors.New("the Access review is stale; preview the current settings again")
 	}
 	if !live.Attempted {
+		prior := live
 		live.Attempted = true
 		if err = e.store.Update(func(s *store.State) error {
-			if s.Paused || len(s.Access) >= 10 {
-				return errors.New("the Access is paused or the enrollment limit has been reached")
+			if s.Paused {
+				return ErrPaused
+			}
+			if existing, reserved := s.Access[live.Hostname]; reserved {
+				if existing != prior {
+					return errors.New("the Access journal changed during the review")
+				}
+			} else if len(s.Access) >= 10 {
+				return errors.New("the Access enrollment limit has been reached")
 			}
 			for _, r := range s.Rules {
 				if cloudflare.AccessOverlap(r.Hostname, live.Hostname) {
@@ -388,31 +397,118 @@ func (e *Engine) publishAccess(ctx context.Context, a store.AccessEnrollment) er
 	return errors.New("protected DNS was not verified; preview again to resume")
 }
 
-func (e *Engine) verifyAccessPlan(ctx context.Context, st store.State, current []cloudflare.IngressRule) error {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	for _, a := range st.Access {
-		if !a.Published {
-			continue
+// checkAccessBindings ensures a journal entry still applies to its original
+// Cloudflare account, tunnel, zone, and team before any write is planned.
+func (e *Engine) checkAccessBindings(st store.State) error {
+	for _, name := range slices.Sorted(maps.Keys(st.Access)) {
+		a := st.Access[name]
+		zone, ok := e.cfg.ZoneFor(a.Hostname)
+		if !ok || zone.ID != a.ZoneID {
+			return accessVerificationFailure("the configured DNS zone for %s changed; protected routes were left untouched", name)
 		}
-		if !a.Ready() || !e.AccessAvailable() || a.Team != e.cfg.AccessTeam || a.TunnelID != e.cfg.CloudflareTunnelID || a.AccountID != e.cfg.CloudflareAccountID {
-			return errors.New("the Cloudflare Access settings changed; protected routes were left untouched")
-		}
-		if accessRouteCollision(current, a, true) {
-			return fmt.Errorf("unverified tunnel route overlaps protected hostname %s; nothing was written", a.Hostname)
-		}
-		apps, err := e.access.CoveringAccessApps(ctx, a.ZoneID, a.Hostname)
-		if err != nil || len(apps) != 1 || apps[0].ID != a.AppID || !apps[0].Exact(a.Hostname, a.Marker) {
-			return fmt.Errorf("the Access scope for %s could not be verified; nothing was written", a.Hostname)
-		}
-		app, err := e.access.VerifyAccessApp(ctx, a.AppID, a.Hostname, a.Marker, a.PolicyID)
-		if err != nil || app.Audience != a.Audience {
-			return fmt.Errorf("the Access enforcement for %s could not be verified; nothing was written", a.Hostname)
-		}
-		_, digest, err := e.access.ReviewAllowPolicy(ctx, a.PolicyID)
-		if err != nil || digest != a.PolicyDigest {
-			return fmt.Errorf("reviewed Access policy for %s changed; nothing was written", a.Hostname)
+		if !e.AccessAvailable() || a.Team != e.cfg.AccessTeam || a.TunnelID != e.cfg.CloudflareTunnelID ||
+			a.AccountID != e.cfg.CloudflareAccountID || (a.Published && !a.Ready()) {
+			return accessVerificationFailure("the Cloudflare Access settings for %s changed; protected routes were left untouched", name)
 		}
 	}
 	return nil
+}
+
+func checkAccessDiscovery(hosts []Host) error {
+	for _, h := range hosts {
+		if h.accessOverlap != "" {
+			return accessVerificationFailure("discovered hostname %s overlaps Access reservation %s; nothing was written", h.Hostname, h.accessOverlap)
+		}
+	}
+	return nil
+}
+
+func checkAccessIngress(st store.State, rules []cloudflare.IngressRule) error {
+	for _, name := range slices.Sorted(maps.Keys(st.Access)) {
+		a := st.Access[name]
+		if accessRouteCollision(rules, a, a.Ready()) {
+			return accessVerificationFailure("unverified tunnel route overlaps protected hostname %s; nothing was written", name)
+		}
+		if a.Published && !slices.ContainsFunc(rules, func(r cloudflare.IngressRule) bool {
+			return r.Hostname == a.Hostname && matchesAccessOrigin(r, a)
+		}) {
+			return accessVerificationFailure("the connector JWT gate for %s could not be verified; nothing was written", name)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) verifyAccessPlan(ctx context.Context, st store.State, current []cloudflare.IngressRule) error {
+	if err := e.checkAccessBindings(st); err != nil {
+		return err
+	}
+	if err := checkAccessIngress(st, current); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	for _, name := range slices.Sorted(maps.Keys(st.Access)) {
+		a := st.Access[name]
+		if !a.Published {
+			continue
+		}
+		apps, err := e.access.CoveringAccessApps(ctx, a.ZoneID, a.Hostname)
+		if err != nil || len(apps) != 1 || apps[0].ID != a.AppID || !apps[0].Exact(a.Hostname, a.Marker) {
+			return accessVerificationFailure("the Access scope for %s could not be verified; nothing was written", a.Hostname)
+		}
+		app, err := e.access.VerifyAccessApp(ctx, a.AppID, a.Hostname, a.Marker, a.PolicyID)
+		if err != nil || app.Audience != a.Audience {
+			return accessVerificationFailure("the Access enforcement for %s could not be verified; nothing was written", a.Hostname)
+		}
+		_, digest, err := e.access.ReviewAllowPolicy(ctx, a.PolicyID)
+		if err != nil || digest != a.PolicyDigest {
+			return accessVerificationFailure("reviewed Access policy for %s changed; nothing was written", a.Hostname)
+		}
+	}
+	return nil
+}
+
+// setAccessObservation affects only already-published Access rows. Pending
+// entries still use their separate publication-hold reason.
+func setAccessObservation(hosts []Host, st store.State, verified bool, issue string) {
+	for i := range hosts {
+		h := &hosts[i]
+		if a, ok := st.Access[h.Hostname]; h.AccessManaged && ok && a.Published {
+			h.AccessVerified, h.AccessIssue = verified, issue
+		}
+	}
+}
+
+// refreshAccessObservation verifies current ingress and Access without
+// writing anything. It can run while paused or periodic sync is disabled.
+func (e *Engine) refreshAccessObservation(ctx context.Context, st store.State) error {
+	current, err := e.cf.Ingress(ctx)
+	if err != nil {
+		return errors.New("current tunnel ingress could not be read")
+	}
+	if err := checkIngress(current); err != nil {
+		return errors.New("current tunnel ingress could not be verified")
+	}
+	return e.verifyAccessPlan(ctx, st, current)
+}
+
+func accessIssue(err error) string {
+	if err == nil {
+		return ""
+	}
+	// Only Access checks supply their own display-safe diagnostic. Other
+	// planning errors may contain provider or transport details.
+	var diagnostic *accessVerificationError
+	if errors.As(err, &diagnostic) {
+		return diagnostic.Error()
+	}
+	return "Cloudflare Access enforcement could not be verified; see Activity for the sync result"
+}
+
+type accessVerificationError struct{ message string }
+
+func (e *accessVerificationError) Error() string { return e.message }
+
+func accessVerificationFailure(format string, args ...any) error {
+	return &accessVerificationError{message: fmt.Sprintf(format, args...)}
 }

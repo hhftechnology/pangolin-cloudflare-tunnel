@@ -51,6 +51,7 @@ export type Host = {
   pangolinUI: boolean;
   accessManaged?: boolean;
   accessVerified?: boolean;
+  accessIssue?: string;
   accessPolicyId?: string;
   override?: HostOverride;
   dns?: DNSState;
@@ -260,12 +261,22 @@ export function client(csrf?: string, onExpire?: () => void) {
     sync: () => request<Run>("POST", "/sync", {}),
     accessPolicies: (signal?: AbortSignal) =>
       request<AccessPolicy[]>("GET", "/access/policies", undefined, signal),
-    previewAccess: (hostname: string, service: string, policyId: string) =>
-      request<AccessPreview>("POST", "/access/preview", {
-        hostname,
-        service,
-        policyId,
-      }),
+    previewAccess: (
+      hostname: string,
+      service: string,
+      policyId: string,
+      signal?: AbortSignal,
+    ) =>
+      request<AccessPreview>(
+        "POST",
+        "/access/preview",
+        {
+          hostname,
+          service,
+          policyId,
+        },
+        signal,
+      ),
     applyAccess: (reviewId: string) =>
       request<{ hostname: string; status: string }>("POST", "/access/apply", {
         reviewId,

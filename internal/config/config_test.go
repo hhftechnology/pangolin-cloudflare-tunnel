@@ -167,7 +167,6 @@ func TestMultiZoneNeedsDomains(t *testing.T) {
 
 func TestWarningsFallBackToDefaults(t *testing.T) {
 	env := base()
-	env["SKIP_TLS_ROUTES"] = "maybe"
 	env["POLL_INTERVAL"] = "soon"
 	env["RESYNC_INTERVAL"] = "-1s"
 	env["LOG_LEVEL"] = "loud"
@@ -176,13 +175,29 @@ func TestWarningsFallBackToDefaults(t *testing.T) {
 	if !cfg.SkipTLSRoutes || cfg.PollInterval != 10*time.Second || cfg.ResyncInterval != 5*time.Minute {
 		t.Fatalf("defaults not applied: %+v", cfg)
 	}
-	if cfg.LogFormat != "text" || len(cfg.Warnings) != 5 {
+	if cfg.LogFormat != "text" || len(cfg.Warnings) != 4 {
 		t.Fatalf("warnings: %v", cfg.Warnings)
 	}
 	for _, w := range cfg.Warnings {
 		if strings.Contains(w, "token") {
 			t.Fatalf("warning leaks a secret: %s", w)
 		}
+	}
+}
+
+func TestExplicitInvalidBooleansFailClosed(t *testing.T) {
+	for _, key := range []string{
+		"DRY_RUN", "DNS_OVERWRITE", "ENABLE_DNS_CLEANUP", "ORIGIN_NO_TLS_VERIFY",
+		"DASHBOARD_SECURE_COOKIE", "SKIP_TLS_ROUTES",
+	} {
+		t.Run(key, func(t *testing.T) {
+			env := base()
+			env[key] = "invalid-setting-synthetic-marker"
+			cfg, err := load(t, env, nil)
+			if cfg != nil || err == nil || !strings.Contains(err.Error(), key) || strings.Contains(err.Error(), env[key]) {
+				t.Fatalf("invalid flag must fail without echoing its value, got %v, %v", cfg != nil, err)
+			}
+		})
 	}
 }
 

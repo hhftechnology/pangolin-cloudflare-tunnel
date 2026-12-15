@@ -58,3 +58,35 @@ func TestStartupDoesNotContactProviderWhenStateIsInvalid(t *testing.T) {
 		})
 	}
 }
+
+func TestStartupDoesNotContactProviderWhenSafetyOptionIsInvalid(t *testing.T) {
+	for _, key := range []string{"DRY_RUN", "DNS_OVERWRITE", "ENABLE_DNS_CLEANUP"} {
+		t.Run(key, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				http.Error(w, "synthetic fixture", http.StatusServiceUnavailable)
+			}))
+			t.Cleanup(srv.Close)
+			for k, v := range map[string]string{
+				"CLOUDFLARE_API_TOKEN": "synthetic-token", "CLOUDFLARE_ACCOUNT_ID": "acct",
+				"CLOUDFLARE_TUNNEL_ID": "tunnel", "CLOUDFLARE_API_BASE_URL": srv.URL,
+				"CLOUDFLARE_ZONE_IDS": "zone", "DOMAIN_NAMES": "example.com",
+				"TRAEFIK_API_ENDPOINT": srv.URL, "TRAEFIK_SERVICE_ENDPOINT": "http://app:8080",
+				"TRAEFIK_ENTRYPOINTS": "websecure", "DATA_DIR": t.TempDir(),
+				"DASHBOARD_ADDR": "127.0.0.1:0",
+				key:              "yes",
+			} {
+				t.Setenv(k, v)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if err := run(ctx, io.Discard); err == nil || !strings.Contains(err.Error(), key+" must be a boolean") {
+				t.Fatalf("startup did not reject %s: %v", key, err)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Fatalf("startup performed %d requests with invalid %s", got, key)
+			}
+		})
+	}
+}

@@ -336,7 +336,7 @@ func TestDNSRecordsPaginates(t *testing.T) {
 		for i := (page - 1) * per; i < min(page*per, total); i++ {
 			out = append(out, DNSRecord{ID: fmt.Sprint(i), Type: "CNAME", Name: fmt.Sprintf("h%d.example.com", i)})
 		}
-		ok(w, out, &pageInfo{Page: page, PerPage: per, TotalPages: (total + per - 1) / per, TotalCount: total})
+		ok(w, out, &pageInfo{Page: page, PerPage: per, TotalPages: (total + per - 1) / per, Count: len(out), TotalCount: total})
 	})
 	recs, err := c.DNSRecords(context.Background(), "zone")
 	if err != nil || len(recs) != total {
@@ -419,5 +419,97 @@ func TestSetIngressRechecksConfigurationEnvelope(t *testing.T) {
 				t.Fatalf("want invalid response and no writes, got %v with %d writes", err, writes.Load())
 			}
 		})
+	}
+}
+
+func TestDNSRecordsRejectsIncompleteSnapshots(t *testing.T) {
+	type response struct {
+		batch []DNSRecord
+		info  *pageInfo
+	}
+	a := DNSRecord{ID: "first", Type: "A", Name: "first.example.com"}
+	b := DNSRecord{ID: "second", Type: "A", Name: "second.example.com"}
+	replay := []struct {
+		name  string
+		pages []response
+	}{
+		{"malformed page number", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 2, TotalCount: 2}},
+			{[]DNSRecord{b}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 2, TotalCount: 2}},
+		}},
+		{"repeated record on next page", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 2, TotalCount: 2}},
+			{[]DNSRecord{a}, &pageInfo{Page: 2, PerPage: 1, Count: 1, TotalPages: 2, TotalCount: 2}},
+		}},
+		{"empty intermediate page", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 3, TotalCount: 3}},
+			{[]DNSRecord{}, &pageInfo{Page: 2, PerPage: 1, Count: 0, TotalPages: 3, TotalCount: 3}},
+		}},
+		{"truncated last page", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 2, TotalCount: 2}},
+			{[]DNSRecord{}, &pageInfo{Page: 2, PerPage: 1, Count: 0, TotalPages: 2, TotalCount: 2}},
+		}},
+		{"wrong announced page count", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 1, TotalCount: 2}},
+		}},
+		{"wrong record count on last page", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 2, TotalCount: 2}},
+			{[]DNSRecord{b}, &pageInfo{Page: 2, PerPage: 1, Count: 0, TotalPages: 2, TotalCount: 2}},
+		}},
+		{"zone count changed between pages", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 2, TotalCount: 2}},
+			{[]DNSRecord{b}, &pageInfo{Page: 2, PerPage: 1, Count: 1, TotalPages: 3, TotalCount: 3}},
+		}},
+		{"missing metadata mid-read", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: 2, TotalCount: 2}},
+			{[]DNSRecord{b}, nil},
+		}},
+		{"page bound exceeded", []response{
+			{[]DNSRecord{a}, &pageInfo{Page: 1, PerPage: 1, Count: 1, TotalPages: maxDNSPages + 1, TotalCount: maxDNSPages + 1}},
+		}},
+	}
+	for _, tt := range replay {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+				page, err := strconv.Atoi(r.URL.Query().Get("page"))
+				if err != nil || page < 1 || page > len(tt.pages) || r.Method != http.MethodGet {
+					t.Errorf("unexpected requests: %s %s", r.Method, r.URL)
+					fail(w, http.StatusBadRequest, 0)
+					return
+				}
+				calls.Add(1)
+				p := tt.pages[page-1]
+				ok(w, p.batch, p.info)
+			})
+			records, err := c.DNSRecords(t.Context(), "zone")
+			if records != nil || !errors.Is(err, ErrInvalidResponse) || int(calls.Load()) != len(tt.pages) {
+				t.Fatalf("incomplete read escaped: %+v; err %v after %d calls; want %d", records, err, calls.Load(), len(tt.pages))
+			}
+		})
+	}
+}
+
+func TestDNSRecordsContinuesFullPagesWithoutMetadata(t *testing.T) {
+	batch := make([]DNSRecord, dnsPageSize)
+	for i := range batch {
+		batch[i] = DNSRecord{ID: fmt.Sprintf("record-%d", i)}
+	}
+	var calls atomic.Int32
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Query().Get("page") {
+		case "1":
+			ok(w, batch, nil)
+		case "2":
+			ok(w, []DNSRecord{{ID: "last-record"}}, nil)
+		default:
+			t.Errorf("unexpected page: %s", r.URL)
+			fail(w, http.StatusBadRequest, 0)
+		}
+	})
+	records, err := c.DNSRecords(t.Context(), "zone")
+	if err != nil || len(records) != dnsPageSize+1 || records[dnsPageSize].ID != "last-record" || calls.Load() != 2 {
+		t.Fatalf("fallback read got %d records in %d requests: %v", len(records), calls.Load(), err)
 	}
 }

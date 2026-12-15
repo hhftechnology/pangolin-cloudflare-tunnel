@@ -129,13 +129,14 @@ const tabs = {
   Settings: SettingsIcon,
 };
 export type Page = keyof typeof tabs;
-type Modal = { title: string; content: ReactNode };
+type Modal = { id: number; title: string; content: ReactNode };
 
 export type Ui = {
   api: Api;
   state: State;
   refresh: () => Promise<void>;
   show: (title: string, content: ReactNode) => void;
+  showScoped: (title: string, render: (close: () => void) => ReactNode) => void;
   close: () => void;
   navigate: (page: Page) => void;
 };
@@ -162,6 +163,7 @@ function Dashboard({
   const [page, setPage] = useState<Page>(initialPage);
   const [collapsed, setCollapsed] = useState(false);
   const [modal, setModal] = useState<Modal>();
+  const modalId = useRef(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -211,11 +213,18 @@ function Dashboard({
   }, [refresh, modal]);
 
   const close = () => setModal(undefined);
+  const closeModal = (id: number) =>
+    setModal((current) => (current?.id === id ? undefined : current));
+  const showScoped: Ui["showScoped"] = (title, render) => {
+    const id = ++modalId.current;
+    setModal({ id, title, content: render(() => closeModal(id)) });
+  };
   const ui: Ui | undefined = state && {
     api,
     state,
     refresh,
-    show: (title, content) => setModal({ title, content }),
+    show: (title, content) => showScoped(title, () => content),
+    showScoped,
     close,
     navigate: setPage,
   };
@@ -381,10 +390,11 @@ function Dashboard({
       </div>
       {modal && (
         <Dialog
+          key={modal.id}
           open
           disablePointerDismissal
           onOpenChange={(open) => {
-            if (!open) close();
+            if (!open) closeModal(modal.id);
           }}
         >
           <Dialog.Popup>

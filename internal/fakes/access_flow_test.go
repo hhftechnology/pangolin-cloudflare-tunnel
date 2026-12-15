@@ -32,6 +32,7 @@ func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
 	var mu sync.Mutex
 	var app cloudflare.AccessApp
 	accessPosts := 0
+	policyDomain := "example.com"
 	accessAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -41,7 +42,7 @@ func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
 			return
 		}
 		var result any
-		policy := map[string]any{"id": "staff", "name": "Staff", "decision": "allow", "include": []map[string]any{{"email_domain": map[string]string{"domain": "example.com"}}}}
+		policy := map[string]any{"id": "staff", "name": "Staff", "decision": "allow", "include": []map[string]any{{"email_domain": map[string]string{"domain": policyDomain}}}}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /accounts/" + account + "/access/policies":
 			result = []any{policy}
@@ -167,4 +168,37 @@ func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
 		records[0].Proxied == nil || !*records[0].Proxied || writes != 1 || !st.Snapshot().Access[hostname].Published {
 		t.Fatalf("expected one protected app/DNS record: %+v, %d", records, writes)
 	}
+
+	assertVerified := func(want bool) {
+		t.Helper()
+		got := call("GET", "/api/state", nil, 200)
+		raw, err := json.Marshal(got["status"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st reconcile.Status
+		if err := json.Unmarshal(raw, &st); err != nil || len(st.Hosts) != 1 {
+			t.Fatalf("expected one Access host in dashboard state: %v, %s", err, raw)
+		}
+		h := st.Hosts[0]
+		if !h.AccessManaged || h.AccessVerified != want || (h.Route == reconcile.RouteLive) != want ||
+			(h.AccessIssue == "") != want {
+			t.Fatalf("unexpected current access verification: %+v", h)
+		}
+	}
+	if !e.Poll(t.Context(), reconcile.TriggerManual, true) {
+		t.Fatal("expected protected routing to be verified")
+	}
+	assertVerified(true)
+	mu.Lock()
+	policyDomain = "other.example.com"
+	mu.Unlock()
+	if e.Poll(t.Context(), reconcile.TriggerManual, true) {
+		t.Fatal("an edited policy must stop writes")
+	}
+	assertVerified(false)
+	if after := cf.Records("zone-com"); len(after) != 1 || after[0].ID != records[0].ID {
+		t.Fatal("policy drift changed external state")
+	}
+
 }

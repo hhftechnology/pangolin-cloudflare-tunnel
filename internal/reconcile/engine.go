@@ -48,6 +48,9 @@ const (
 // tunnelRefresh is how often the tunnel's connection status is read.
 const tunnelRefresh = 30 * time.Second
 
+// A read-only Access check also runs on unchanged or paused polls.
+const accessRefresh = 30 * time.Second
+
 // Status is what the dashboard shows about the engine.
 type Status struct {
 	Source        string             `json:"source"`
@@ -81,6 +84,7 @@ type Engine struct {
 	status      Status
 	fingerprint string
 	tunnelRead  time.Time
+	accessRead  time.Time
 	// live holds the hostnames the tunnel is known to route, once a sync
 	// has read them (liveKnown). ingressFailed is set when the last sync
 	// could not write the tunnel's routes, and held names routes kept for a
@@ -196,6 +200,9 @@ func (e *Engine) poll(ctx context.Context, trigger string, force bool) (synced, 
 		// empty list would remove every published hostname.
 		e.mu.Lock()
 		e.status.LastPoll, e.status.LastPollError = now, err.Error()
+		st := e.store.Snapshot()
+		setAccessObservation(e.status.Hosts, st, false, "Cloudflare Access enforcement was not checked because the router source is unavailable")
+		e.status.Hosts = e.withRoutes(e.status.Hosts, st)
 		e.mu.Unlock()
 		e.log.Warn("could not read routers; Cloudflare left unchanged", "source", e.cfg.RouterSource(), "error", err)
 		return false, false
@@ -207,20 +214,47 @@ func (e *Engine) poll(ctx context.Context, trigger string, force bool) (synced, 
 	e.mu.Lock()
 	e.status.LastPoll, e.status.LastPollError, e.status.Routers = now, "", len(routers)
 	changed := fp != e.fingerprint
-	// Keep the DNS state found by the last sync; only a sync reads DNS.
-	prev := map[string]string{}
+	// Preserve observed state only for the same reservation; persistence
+	// records completion, not current protection.
+	prev := map[string]Host{}
 	for _, h := range e.status.Hosts {
-		prev[h.Hostname] = h.DNS
+		prev[h.Hostname] = h
 	}
 	for i := range hosts {
-		if hosts[i].Status == StatusPublished {
-			hosts[i].DNS = prev[hosts[i].Hostname]
+		h := &hosts[i]
+		p := prev[h.Hostname]
+		if h.Status == StatusPublished {
+			h.DNS = p.DNS
+		}
+		if h.AccessManaged && p.AccessManaged && h.RuleID == p.RuleID && h.AccessIssue != "" &&
+			(p.AccessVerified || p.AccessIssue != "") {
+			h.AccessVerified, h.AccessIssue = p.AccessVerified, p.AccessIssue
 		}
 	}
+	accessDue := now.Sub(e.accessRead) >= accessRefresh
+	e.mu.Unlock()
+
+	// Discovery can change without changing the desired ingress fingerprint:
+	// a conflicting router is suppressed before building its ingress rule.
+	accessErr := checkAccessDiscovery(hosts)
+	if accessErr == nil {
+		accessErr = e.checkAccessBindings(st)
+	}
+	readOnly := st.Paused || (!changed && !force)
+	if accessErr == nil && readOnly && accessDue && len(st.Access) > 0 {
+		accessErr = e.refreshAccessObservation(ctx, st)
+		setAccessObservation(hosts, st, accessErr == nil, accessIssue(accessErr))
+		e.mu.Lock()
+		e.accessRead = e.now()
+		e.mu.Unlock()
+	} else if accessErr != nil {
+		setAccessObservation(hosts, st, false, accessIssue(accessErr))
+	}
+	e.mu.Lock()
 	e.status.Hosts = e.withRoutes(hosts, st)
 	e.mu.Unlock()
 
-	if st.Paused || (!changed && !force) {
+	if readOnly {
 		return false, false
 	}
 	run, err := e.sync(ctx, trigger, routers)
@@ -252,6 +286,17 @@ func (e *Engine) Exclusive(fn func()) {
 // no router publishes any more, which stay until a sync removes them. It is
 // called with e.mu held.
 func (e *Engine) withRoutes(hosts []Host, st store.State) []Host {
+	for i := range hosts {
+		h := &hosts[i]
+		if !h.AccessManaged || !st.Access[h.Hostname].Published {
+			continue
+		}
+		if h.AccessVerified {
+			h.Route = RouteLive
+		} else if h.AccessIssue != "" {
+			h.Route = RouteFailed
+		}
+	}
 	if !e.liveKnown {
 		return hosts
 	}
@@ -259,7 +304,7 @@ func (e *Engine) withRoutes(hosts []Host, st store.State) []Host {
 	for i := range hosts {
 		h := &hosts[i]
 		present[h.Hostname] = i
-		if h.Status != StatusPublished {
+		if h.AccessManaged || h.Status != StatusPublished {
 			continue
 		}
 		switch {
@@ -276,7 +321,7 @@ func (e *Engine) withRoutes(hosts []Host, st store.State) []Host {
 			continue
 		}
 		index, exists := present[name]
-		if exists && hosts[index].Status == StatusPublished {
+		if exists && (hosts[index].AccessManaged || hosts[index].Status == StatusPublished) {
 			continue
 		}
 		reason := "not selected for publication; the next sync removes it from the tunnel"
@@ -333,6 +378,12 @@ func (e *Engine) Preview(ctx context.Context) (Plan, error) {
 func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, error) {
 	st := e.store.Snapshot()
 	hosts, ingress := Desired(e.cfg, e.cfg.RouterSource(), routers, st)
+	if err := checkAccessDiscovery(hosts); err != nil {
+		return Plan{}, err
+	}
+	if err := e.checkAccessBindings(st); err != nil {
+		return Plan{}, err
+	}
 	bad := UnreadableRouters(e.cfg, routers)
 	fp := fingerprint(ingress, bad)
 	e.mu.RLock()
@@ -370,7 +421,11 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 		warnings = append(warnings, fmt.Sprintf("router %s has a rule this service cannot read, so the routes it published before are kept until the rule is fixed",
 			strings.Join(bad, ", ")))
 	}
-	p := Plan{Hosts: hosts, Ingress: Arrange(ingress, slices.Concat(others, held), current), DNS: []DNSChange{},
+	arranged, err := Arrange(ingress, slices.Concat(others, held), current)
+	if err != nil {
+		return Plan{}, err
+	}
+	p := Plan{Hosts: hosts, Ingress: arranged, DNS: []DNSChange{},
 		Warnings: warnings, desired: fp, current: current,
 		managed:      slices.Sorted(maps.Keys(hostnames(slices.Concat(ingress, held)))),
 		priorManaged: existingManaged(e.cfg, current, st.Managed),
@@ -383,7 +438,22 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	for _, r := range held {
 		p.IngressHeld = append(p.IngressHeld, r.Hostname)
 	}
-	p.IngressChanged, p.IngressAdded, p.IngressRemoved = DiffIngress(current, p.Ingress)
+	if err := checkAccessIngress(st, p.Ingress); err != nil {
+		return Plan{}, err
+	}
+	setAccessObservation(p.Hosts, st, true, "")
+	p.IngressChanged, _, _ = DiffIngress(current, p.Ingress)
+	before, after := managedHostSet(p.priorManaged), managedHostSet(p.managed)
+	for _, name := range p.priorManaged {
+		if !after[name] {
+			p.IngressRemoved = append(p.IngressRemoved, name)
+		}
+	}
+	for _, name := range p.managed {
+		if !before[name] {
+			p.IngressAdded = append(p.IngressAdded, name)
+		}
+	}
 	dnsKept := slices.Concat(p.IngressKept, p.IngressHeld)
 	for name := range st.Access {
 		dnsKept = append(dnsKept, name) // do not delete DNS for a held Access enrollment
@@ -506,8 +576,15 @@ func (e *Engine) sync(ctx context.Context, trigger string, routers []traefik.Rou
 		p, err = e.plan(ctx, routers)
 		if err != nil {
 			run.Result, run.Error, run.FinishedAt = "failed", err.Error(), e.now().UTC()
+			st := e.store.Snapshot()
+			hosts, _ := Desired(e.cfg, e.cfg.RouterSource(), routers, st)
+			setAccessObservation(hosts, st, false, accessIssue(err))
 			e.mu.Lock()
 			e.fingerprint = ""
+			e.accessRead = e.now()
+			if len(st.Access) > 0 {
+				e.status.Hosts = e.withRoutes(hosts, st)
+			}
 			e.mu.Unlock()
 			e.record(run)
 			e.log.Error("sync failed", "trigger", trigger, "error", err)
@@ -558,6 +635,7 @@ func (e *Engine) sync(ctx context.Context, trigger string, routers []traefik.Rou
 
 	st := e.store.Snapshot()
 	e.mu.Lock()
+	e.accessRead = e.now()
 	e.observe(p, st, knowCurrent, applied, !applied)
 	run.Published = publishedCount(e.status.Hosts)
 	e.status.Warnings = p.Warnings
@@ -594,6 +672,7 @@ func (e *Engine) hold(run store.Run, p Plan, names []string, share float64) (sto
 	run.Result, run.Error, run.FinishedAt = "held", msg, e.now().UTC()
 	e.mu.Lock()
 	e.fingerprint = p.desired
+	e.accessRead = e.now()
 	e.observe(p, e.store.Snapshot(), true, false, false)
 	run.Published = publishedCount(e.status.Hosts)
 	e.status.Warnings = append(slices.Clone(p.Warnings), msg)
@@ -612,6 +691,7 @@ func (e *Engine) dryRun(run store.Run, p Plan) (store.Run, error) {
 	}
 	e.mu.Lock()
 	e.fingerprint = p.desired
+	e.accessRead = e.now()
 	e.observe(p, e.store.Snapshot(), true, false, false)
 	run.Published = publishedCount(e.status.Hosts)
 	e.status.Warnings = append(slices.Clone(p.Warnings), "DRY_RUN is on: syncs are planned and recorded, and Cloudflare is not changed")
@@ -626,6 +706,9 @@ func (e *Engine) dryRun(run store.Run, p Plan) (store.Run, error) {
 // the ingress apply succeeded. It is called only with e.mu held.
 func (e *Engine) observe(p Plan, st store.State, known, applied, failed bool) {
 	e.liveKnown, e.ingressFailed = known, failed
+	if !known || failed {
+		setAccessObservation(p.Hosts, st, false, "Cloudflare Access enforcement could not be verified after the ingress change")
+	}
 	e.live, e.ours = hostnames(p.current), p.priorManaged
 	if applied {
 		e.live, e.ours = hostnames(p.Ingress), p.managed
@@ -640,7 +723,7 @@ func (e *Engine) observe(p Plan, st store.State, known, applied, failed bool) {
 func publishedCount(hosts []Host) int {
 	n := 0
 	for _, h := range hosts {
-		if h.Status == StatusPublished && h.Route == RouteLive {
+		if h.Status == StatusPublished && h.Route == RouteLive && (!h.AccessManaged || h.AccessVerified) {
 			n++
 		}
 	}
@@ -821,7 +904,9 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 		case c.Action == "create":
 			_, err = cf.CreateDNS(ctx, c.ZoneID, rec)
 		case c.Action == "update":
-			err = cf.UpdateDNS(ctx, c.ZoneID, c.RecordID, rec)
+			if err = verifyDNSMutation(ctx, cf, c); err == nil {
+				err = cf.UpdateDNS(ctx, c.ZoneID, c.RecordID, rec)
+			}
 		case c.Action == "replace":
 			err = replace(ctx, cf, c, rec)
 		}
@@ -837,10 +922,16 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 		op := store.Operation{Kind: "dns", Action: "delete", Target: c.Name, Detail: dnsDetail(c)}
 		if ingressErr != nil {
 			op.Result, op.Error = "skipped", "kept because the tunnel route update failed"
-		} else if err := cf.DeleteDNS(ctx, c.ZoneID, c.RecordID); err != nil {
-			op.Result, op.Error = "failed", err.Error()
 		} else {
-			op.Result = "success"
+			err := verifyDNSMutation(ctx, cf, c)
+			if err == nil {
+				err = cf.DeleteDNS(ctx, c.ZoneID, c.RecordID)
+			}
+			if err != nil {
+				op.Result, op.Error = "failed", err.Error()
+			} else {
+				op.Result = "success"
+			}
 		}
 		ops = append(ops, op)
 	}
