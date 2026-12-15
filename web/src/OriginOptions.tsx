@@ -8,13 +8,13 @@ import {
   Badge,
   Banner,
   Button,
-  Field,
+  ControlFirstField,
   Form,
   Heading,
   LoadingPanel,
   Checkbox,
   Text,
-  TextField,
+  ControlFirstTextField,
 } from "./ui";
 
 type TextOption = "httpHostHeader" | "originServerName" | "caPool";
@@ -123,7 +123,7 @@ export function OriginSections({
     hint: string,
     sample: string,
   ) => (
-    <TextField
+    <ControlFirstTextField
       label={label}
       hint={
         <>
@@ -150,7 +150,7 @@ export function OriginSections({
     sample: string,
   ) => {
     return (
-      <TextField
+      <ControlFirstTextField
         label={label}
         hint={
           hint + " Leave blank to use " + String(defaults[key] ?? sample) + "."
@@ -272,7 +272,7 @@ export function OriginSections({
       <Accordion.Item value="connection">
         {title("connection", "Connection", "Timeouts, keep-alive, proxy mode")}
         <Accordion.Panel contentClassName="stack" keepMounted>
-          <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+          <div className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
             {number(
               "connectTimeout",
               "Connect Timeout",
@@ -298,25 +298,27 @@ export function OriginSections({
               "30",
             )}
           </div>
-          <Field
-            label="Proxy Type"
-            nativeLabel={false}
-            description="Use SOCKS for compatible non-HTTP protocols."
-          >
-            <Select
-              value={
-                (values.proxyType ?? defaults.proxyType) === "socks"
-                  ? "socks"
-                  : "regular"
-              }
-              onValueChange={(mode) =>
-                change("proxyType", mode === "socks" ? mode : "")
-              }
+          <div className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
+            <ControlFirstField
+              label="Proxy Type"
+              nativeLabel={false}
+              description="Use SOCKS for compatible non-HTTP protocols."
             >
-              <Select.Item value="regular">Regular HTTP/HTTPS</Select.Item>
-              <Select.Item value="socks">SOCKS</Select.Item>
-            </Select>
-          </Field>
+              <Select
+                value={
+                  (values.proxyType ?? defaults.proxyType) === "socks"
+                    ? "socks"
+                    : "regular"
+                }
+                onValueChange={(mode) =>
+                  change("proxyType", mode === "socks" ? mode : "")
+                }
+              >
+                <Select.Item value="regular">Regular HTTP/HTTPS</Select.Item>
+                <Select.Item value="socks">SOCKS</Select.Item>
+              </Select>
+            </ControlFirstField>
+          </div>
           {toggle(
             "noHappyEyeballs",
             "Disable Happy Eyeballs",

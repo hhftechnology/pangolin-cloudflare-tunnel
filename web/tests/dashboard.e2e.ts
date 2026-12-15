@@ -1035,3 +1035,118 @@ test("edits hostname options on a narrow viewport and applies profile defaults t
     await expect(defaults.getByText("Using tunnel defaults")).toBeVisible();
   }
 });
+
+test("hostname editor controls align above their help and stack cleanly on mobile", async ({
+  page,
+}, testInfo) => {
+  await signIn(page);
+  await open(page, "Services");
+
+  async function fieldBox(control: import("@playwright/test").Locator) {
+    await expect(control).toBeVisible();
+    return control.evaluate((node) => {
+      const description = (node.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/)
+        .map((id) => node.ownerDocument.getElementById(id))
+        .find((part) => part?.textContent?.trim());
+      if (!description) throw new Error("Control is missing associated help");
+      const box = node.getBoundingClientRect();
+      const helper = description.getBoundingClientRect();
+      return {
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        bottom: box.bottom,
+        helpY: helper.y,
+        helpBottom: helper.bottom,
+      };
+    });
+  }
+
+  async function checkPair(
+    a: import("@playwright/test").Locator,
+    b: import("@playwright/test").Locator,
+    stacked = false,
+  ) {
+    const [left, right] = await Promise.all([fieldBox(a), fieldBox(b)]);
+    expect(left.helpY).toBeGreaterThanOrEqual(left.bottom);
+    expect(right.helpY).toBeGreaterThanOrEqual(right.bottom);
+    if (stacked) {
+      expect(right.y).toBeGreaterThan(left.helpBottom);
+      expect(Math.abs(left.x - right.x)).toBeLessThanOrEqual(1);
+    } else {
+      expect(right.x).toBeGreaterThan(left.x);
+      expect(Math.abs(left.y - right.y)).toBeLessThanOrEqual(1);
+      // YADS Input measures inside its one-pixel frame; Select owns its border.
+      expect(Math.abs(left.width - right.width)).toBeLessThanOrEqual(2);
+    }
+  }
+
+  const screenshot = async (name: string) => {
+    if (process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI)
+      await page.screenshot({
+        path: testInfo.outputPath(name),
+        animations: "disabled",
+      });
+  };
+  const dialog = page.getByRole("dialog");
+  const field = (name: string) => dialog.getByLabel(name, { exact: true });
+  await page.getByRole("button", { name: "Add hostname", exact: true }).click();
+  await checkPair(
+    field("Subdomain (optional)"),
+    dialog.getByRole("combobox", { name: "Domain" }),
+  );
+  await checkPair(field("Path (optional)"), field("Service URL"));
+  await screenshot("hostname-alignment-add-desktop.png");
+  await page.keyboard.press("Escape");
+
+  await hostRow(page, "media.example.com")
+    .getByRole("button", { name: "Edit media.example.com" })
+    .click();
+  await checkPair(field("Path (optional)"), field("Service URL"));
+  await dialog.getByRole("button", { name: /^Connection\b/ }).click();
+  const pairs = [
+    ["Connect Timeout", "Keep-Alive Timeout"],
+    ["Keep-Alive Connections", "TCP Keep-Alive Interval"],
+  ] as const;
+  for (const [left, right] of pairs) await checkPair(field(left), field(right));
+  expect(
+    Math.abs(
+      (await fieldBox(dialog.getByRole("combobox", { name: "Proxy Type" })))
+        .width - (await fieldBox(field("Connect Timeout"))).width,
+    ),
+  ).toBeLessThanOrEqual(2);
+  await field("Connect Timeout").scrollIntoViewIfNeeded();
+  await screenshot("hostname-alignment-connection-desktop.png");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await checkPair(field("Path (optional)"), field("Service URL"), true);
+    for (const [left, right] of pairs)
+      await checkPair(field(left), field(right), true);
+    expect(
+      await dialog.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+  }
+  await field("Connect Timeout").scrollIntoViewIfNeeded();
+  await screenshot("hostname-alignment-connection-mobile.png");
+  await page.keyboard.press("Escape");
+
+  await page.setViewportSize({ width: 1366, height: 850 });
+  await open(page, "Settings");
+  const defaults = page.getByRole("region", {
+    name: "Default hostname options",
+  });
+  await defaults
+    .getByRole("button", { name: "Edit hostname defaults" })
+    .click();
+  await defaults.getByRole("button", { name: /^Connection\b/ }).click();
+  for (const [left, right] of pairs)
+    await checkPair(
+      defaults.getByLabel(left, { exact: true }),
+      defaults.getByLabel(right, { exact: true }),
+    );
+});

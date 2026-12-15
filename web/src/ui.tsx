@@ -122,6 +122,49 @@ export function StatusBadge({
   );
 }
 
+// Use YADS's composable Field slots for editors that put help below
+// the control. The same label, description and validation wiring stays intact.
+export function ControlFirstField({
+  label,
+  description,
+  children,
+  nativeLabel = true,
+}: Pick<
+  ComponentProps<typeof Field>,
+  "label" | "description" | "children" | "nativeLabel"
+>) {
+  return (
+    <Field.Root className="flex min-w-0 w-full flex-col gap-2 font-sans">
+      <Field.Label
+        nativeLabel={nativeLabel}
+        render={nativeLabel ? undefined : <div />}
+        className="text-base font-semibold text-content-emphasized"
+      >
+        {label}
+      </Field.Label>
+      {children}
+      {description != null && (
+        <Field.Description className="text-sm text-content-subtle [overflow-wrap:anywhere]">
+          {description}
+        </Field.Description>
+      )}
+      <Field.Error className="text-sm italic text-content-danger" />
+    </Field.Root>
+  );
+}
+
+export function ControlFirstTextField({
+  label,
+  hint,
+  ...props
+}: ComponentProps<typeof Input> & { label: string; hint?: ReactNode }) {
+  return (
+    <ControlFirstField label={label} description={hint}>
+      <Input {...props} />
+    </ControlFirstField>
+  );
+}
+
 export function TextField({
   label,
   hint,

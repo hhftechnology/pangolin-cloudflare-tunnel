@@ -46,12 +46,12 @@ import {
   StatusBadge,
   Table,
   TableFrame,
-  Field,
+  ControlFirstField,
   Heading,
   LoadingPanel,
   Icon,
   Text,
-  TextField,
+  ControlFirstTextField,
 } from "./ui";
 
 import { openAccessControls, openAccessEditor } from "./AccessDialogs";
@@ -453,14 +453,14 @@ export function HostEditor({ ui, host }: { ui: Ui; host: Host }) {
         </Text>
         <code>{host.hostname}</code>
       </div>
-      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-        <TextField
+      <div className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
+        <ControlFirstTextField
           label="Path (optional)"
           value={host.path ?? ""}
           readOnly
           hint="Managed by the router source."
         />
-        <TextField
+        <ControlFirstTextField
           label="Service URL"
           value={host.service}
           readOnly
@@ -638,7 +638,7 @@ export function RuleEditor({
         />
       )}
       {useFullHost ? (
-        <TextField
+        <ControlFirstTextField
           label="Hostname"
           value={fullHost}
           onChange={(event) => setFullHost(event.target.value)}
@@ -648,8 +648,8 @@ export function RuleEditor({
           required
         />
       ) : (
-        <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-          <TextField
+        <div className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
+          <ControlFirstTextField
             label="Subdomain (optional)"
             value={subdomain}
             onChange={(event) => setSubdomain(event.target.value)}
@@ -658,7 +658,7 @@ export function RuleEditor({
             maxLength={253}
           />
           <div className="stack tight-stack min-w-0">
-            <Field
+            <ControlFirstField
               label="Domain"
               nativeLabel={false}
               description="Select a configured Cloudflare zone. Custom Cloudflare for SaaS hostnames are not managed here."
@@ -675,9 +675,9 @@ export function RuleEditor({
                   </Select.Item>
                 ))}
               </Select>
-            </Field>
+            </ControlFirstField>
             {domains.length > 5 && (
-              <TextField
+              <ControlFirstTextField
                 label="Filter domains"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
@@ -695,8 +695,8 @@ export function RuleEditor({
           {hostname || "No hostname selected"}
         </code>
       </div>
-      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-        <TextField
+      <div className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
+        <ControlFirstTextField
           name="path"
           label="Path (optional)"
           defaultValue={rule?.path}
@@ -704,7 +704,7 @@ export function RuleEditor({
           maxLength={512}
           autoComplete="off"
         />
-        <TextField
+        <ControlFirstTextField
           name="service"
           label="Service URL"
           defaultValue={rule?.service}
