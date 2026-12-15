@@ -36,7 +36,7 @@ func TestTrafficReadsAuthenticatedCachedGraphQLAggregates(t *testing.T) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		if session != "" {
-			req.AddCookie(s.auth.cookie(session, int(sessionTTL.Seconds())))
+			req.AddCookie(s.auth.cookie(req, session, int(sessionTTL.Seconds())))
 		}
 		if tag != "" {
 			req.Header.Set("If-None-Match", tag)
@@ -50,7 +50,7 @@ func TestTrafficReadsAuthenticatedCachedGraphQLAggregates(t *testing.T) {
 		t.Fatalf("anonymous request: %d, %d provider calls", got, graph.Requests())
 	}
 	req := httptest.NewRequest(http.MethodGet, tree, nil)
-	session, _ := s.auth.newSession(clientIP(req))
+	session, _ := s.auth.newSession(s.auth.clientIP(req))
 	if res := request("/api/traffic?window=week", session, ""); res.Code != http.StatusBadRequest {
 		t.Fatalf("invalid window status: %d", res.Code)
 	}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -29,16 +30,19 @@ const (
 
 // Config holds the effective application configuration.
 type Config struct {
-	CloudflareToken       string
-	CloudflareAccountID   string
-	CloudflareTunnelID    string
-	CloudflareAPIBase     string
-	AnalyticsToken        string
-	AccessToken           string
-	AccessTeam            string
-	Zones                 []Zone
-	TunnelProfilesKey     []byte
-	IsolatedTunnelProfile bool
+	CloudflareToken     string
+	CloudflareAccountID string
+	CloudflareTunnelID  string
+	CloudflareAPIBase   string
+	// CloudflareAPIAllowHTTP lets a test stack reach a fake API over plain
+	// http on another container. Real tokens must never use it.
+	CloudflareAPIAllowHTTP bool
+	AnalyticsToken         string
+	AccessToken            string
+	AccessTeam             string
+	Zones                  []Zone
+	TunnelProfilesKey      []byte
+	IsolatedTunnelProfile  bool
 
 	TraefikAPIEndpoint     string
 	PangolinAPIEndpoint    string
@@ -78,11 +82,51 @@ type Zone struct {
 
 // Dashboard configures the web interface.
 type Dashboard struct {
-	UpdateCheck  bool
-	Addr         string
-	Auth         string
-	Password     string
-	SecureCookie bool
+	UpdateCheck bool
+	Addr        string
+	Auth        string
+	Password    string
+	// SecureCookie is CookieAuto, CookieAlways or CookieNever.
+	SecureCookie string
+	// Hosts lists extra Host names the dashboard answers to. IP addresses
+	// and localhost are always accepted. With DASHBOARD_AUTH=none no other
+	// name is accepted, which blocks DNS rebinding.
+	Hosts []string
+	// TrustedProxies are the addresses whose X-Forwarded-For header names
+	// the real visitor, so sign-in lockouts count each visitor separately.
+	TrustedProxies []netip.Prefix
+}
+
+// Session cookie Secure flag modes.
+const (
+	// CookieAuto marks the cookie Secure when the sign-in came over HTTPS.
+	CookieAuto   = "auto"
+	CookieAlways = "always"
+	CookieNever  = "never"
+)
+
+// Loopback reports whether addr (host:port) listens only on this machine.
+func Loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
+
+// RedactedEndpoint drops the user, query and fragment of an endpoint URL, so
+// a token passed as a query parameter is never shown in the dashboard.
+func RedactedEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || raw == "" {
+		return ""
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
 }
 
 // Enabled reports whether the dashboard and its API are served.
@@ -116,6 +160,7 @@ func LoadFrom(src Source) (*Config, error) {
 	l := loader{src: src}
 	cfg := &Config{
 		CloudflareToken:        l.secret("CLOUDFLARE_API_TOKEN"),
+		CloudflareAPIAllowHTTP: l.boolean("CLOUDFLARE_API_ALLOW_HTTP", false),
 		AnalyticsToken:         l.secret("CLOUDFLARE_ANALYTICS_TOKEN"),
 		AccessToken:            l.secret("CLOUDFLARE_ACCESS_API_TOKEN"),
 		AccessTeam:             l.str("CLOUDFLARE_ACCESS_TEAM"),
@@ -138,11 +183,13 @@ func LoadFrom(src Source) (*Config, error) {
 		DataDir:                l.strDefault("DATA_DIR", "/data"),
 		LogFormat:              strings.ToLower(l.strDefault("LOG_FORMAT", "text")),
 		Dashboard: Dashboard{
-			UpdateCheck:  l.boolean("DASHBOARD_UPDATE_CHECK", true),
-			Addr:         l.strDefault("DASHBOARD_ADDR", ":8080"),
-			Auth:         strings.ToLower(l.strDefault("DASHBOARD_AUTH", AuthPassword)),
-			Password:     l.secret("DASHBOARD_PASSWORD"),
-			SecureCookie: l.boolean("DASHBOARD_SECURE_COOKIE", false),
+			UpdateCheck:    l.boolean("DASHBOARD_UPDATE_CHECK", true),
+			Addr:           l.strDefault("DASHBOARD_ADDR", ":8080"),
+			Auth:           strings.ToLower(l.strDefault("DASHBOARD_AUTH", AuthPassword)),
+			Password:       l.secret("DASHBOARD_PASSWORD"),
+			SecureCookie:   l.cookieMode("DASHBOARD_SECURE_COOKIE"),
+			Hosts:          l.hosts("DASHBOARD_HOSTS"),
+			TrustedProxies: l.prefixes("DASHBOARD_TRUSTED_PROXIES"),
 		},
 	}
 	if len(cfg.TraefikEntrypoints) == 0 {
@@ -180,6 +227,9 @@ func LoadFrom(src Source) (*Config, error) {
 		return nil, err
 	}
 	cfg.IgnorePatterns = patterns
+	if cfg.Dashboard.Auth == AuthNone && !Loopback(cfg.Dashboard.Addr) {
+		l.warn("DASHBOARD_AUTH=none on %s lets anyone who can reach this address change routes; it answers only to IP addresses, localhost and DASHBOARD_HOSTS", cfg.Dashboard.Addr)
+	}
 	cfg.Warnings = l.warnings
 	if l.err != nil {
 		return nil, l.err
@@ -252,6 +302,65 @@ func (l *loader) boolean(key string, def bool) bool {
 		return def
 	}
 	return v
+}
+
+func (l *loader) fail(format string, args ...any) {
+	if l.err == nil {
+		l.err = fmt.Errorf(format, args...)
+	}
+}
+
+func (l *loader) cookieMode(key string) string {
+	raw := strings.ToLower(l.str(key))
+	if raw == "" || raw == CookieAuto {
+		return CookieAuto
+	}
+	v, err := strconv.ParseBool(raw)
+	switch {
+	case err != nil:
+		l.fail("%s must be auto, true or false", key)
+		return CookieAuto
+	case v:
+		return CookieAlways
+	default:
+		return CookieNever
+	}
+}
+
+// hosts reads bare host names, without a port or scheme.
+func (l *loader) hosts(key string) []string {
+	var out []string
+	for _, raw := range l.list(key) {
+		h := NormalizeHost(raw)
+		if _, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+			out = append(out, strings.Trim(h, "[]"))
+			continue
+		}
+		if !ValidHostname(h) && h != "localhost" {
+			l.fail("%s entry %q must be a host name without a port, such as dash.example.com", key, raw)
+			return nil
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// prefixes reads IP addresses and CIDR ranges.
+func (l *loader) prefixes(key string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, raw := range l.list(key) {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			a, aerr := netip.ParseAddr(raw)
+			if aerr != nil {
+				l.fail("%s entry %q must be an IP address or a CIDR range", key, raw)
+				return nil
+			}
+			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		}
+		out = append(out, p.Masked())
+	}
+	return out
 }
 
 func (l *loader) integer(key string, def, lo, hi int) int {
@@ -391,6 +500,9 @@ func (c *Config) Validate() error {
 		if err := checkURL(raw); err != nil {
 			return fmt.Errorf("%s %w", name, err)
 		}
+	}
+	if u, _ := url.Parse(c.CloudflareAPIBase); u.Scheme == "http" && !c.CloudflareAPIAllowHTTP && !Loopback(net.JoinHostPort(u.Hostname(), "0")) {
+		return errors.New("CLOUDFLARE_API_BASE_URL may use http only for a loopback address (or a test stack with CLOUDFLARE_API_ALLOW_HTTP=true); the API token would travel in clear text")
 	}
 	if c.AnalyticsToken != "" {
 		if !ValidAnalyticsToken(c.AnalyticsToken) || c.AnalyticsToken == c.CloudflareToken || c.AnalyticsToken == c.AccessToken {

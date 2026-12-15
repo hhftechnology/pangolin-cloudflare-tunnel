@@ -26,8 +26,8 @@ func TestUpdatesOnlyReadsCachedStatusForSignedInUser(t *testing.T) {
 		t.Fatalf("anonymous response %d; %d reads", res.Code, calls)
 	}
 
-	token, _ := s.auth.newSession(clientIP(req))
-	req.AddCookie(s.auth.cookie(token, int(sessionTTL.Seconds())))
+	token, _ := s.auth.newSession(s.auth.clientIP(req))
+	req.AddCookie(s.auth.cookie(req, token, int(sessionTTL.Seconds())))
 	res = httptest.NewRecorder()
 	s.ServeHTTP(res, req)
 	if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "no-store" || calls != 1 {
@@ -37,7 +37,7 @@ func TestUpdatesOnlyReadsCachedStatusForSignedInUser(t *testing.T) {
 	opt.Config = testConfig(config.AuthNone, "")
 	opt.Updates = nil
 	res = httptest.NewRecorder()
-	New(opt).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/updates", nil))
+	New(opt).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/updates", nil))
 	if res.Code != http.StatusOK || res.Body.String() != "{}\n" {
 		t.Fatalf("disabled checker should return no notices: %d %s", res.Code, res.Body.String())
 	}

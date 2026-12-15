@@ -30,6 +30,7 @@ services:
       CLOUDFLARE_ACCOUNT_ID: acct0000000000000000000000000001
       CLOUDFLARE_TUNNEL_ID: 6ff42ae2-765d-4adf-8112-31c55c1551ef
       CLOUDFLARE_API_BASE_URL: http://fakes:18081
+      CLOUDFLARE_API_ALLOW_HTTP: "true"
       CLOUDFLARE_ZONE_IDS: zone-example-com,zone-example-org
       DOMAIN_NAMES: example.com,example.org
       TRAEFIK_API_ENDPOINT: http://fakes:18082

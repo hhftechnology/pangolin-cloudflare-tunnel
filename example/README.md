@@ -57,8 +57,9 @@ setup rather than starting a second Pangolin or Traefik.
    ```
 
    The dashboard binds to `127.0.0.1:8090` by default. Use a trusted HTTPS
-   reverse proxy with `DASHBOARD_SECURE_COOKIE=true` when serving it over
-   HTTPS, or keep the port private and use an SSH forward. Do not publish
+   reverse proxy when serving it over HTTPS (the sign-in cookie is marked
+   Secure automatically, and `DASHBOARD_TRUSTED_PROXIES` lets lockouts count
+   each visitor), or keep the port private and use an SSH forward. Do not publish
    the manager port directly to the Internet.
 4. In **Settings → Tunnel profiles**, create a profile for each existing
    tunnel. Enter the account ID, tunnel ID, all zone-ID/domain pairs for

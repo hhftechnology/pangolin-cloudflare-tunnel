@@ -9,7 +9,9 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"regexp"
@@ -66,6 +68,7 @@ type Server struct {
 	accessChanges   accessChangeReviews
 	profileMu       sync.Mutex
 	profileHandlers map[string]*Server
+	proxyHint       sync.Once
 }
 
 // New builds the handler. When the dashboard is disabled only /healthz is served.
@@ -77,7 +80,7 @@ func New(opt Options) *Server {
 		opt.Now = time.Now
 	}
 	d := opt.Config.Dashboard
-	s := &Server{opt: opt, auth: newAuth(d.Auth, d.Password, d.SecureCookie, opt.Now), mux: http.NewServeMux(), profileHandlers: make(map[string]*Server)}
+	s := &Server{opt: opt, auth: newAuth(d, opt.Now), mux: http.NewServeMux(), profileHandlers: make(map[string]*Server)}
 	s.mux.HandleFunc("GET /healthz", s.healthz)
 	if !d.Enabled() {
 		return s
@@ -134,6 +137,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
 	}
+	if r.URL.Path != "/healthz" && !s.hostAllowed(r.Host) {
+		writeError(w, http.StatusMisdirectedRequest, "this dashboard does not answer to that host name; add it to DASHBOARD_HOSTS")
+		return
+	}
 	if !s.serveProfile(w, r) {
 		s.mux.ServeHTTP(w, r)
 	}
@@ -153,6 +160,35 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unhealthy"})
+}
+
+// hostAllowed blocks DNS rebinding. A page on another site can point its own
+// name at the dashboard's address, but the browser still sends that name as
+// Host. IP addresses and localhost cannot be rebound, so they always pass.
+// Other names must be listed in DASHBOARD_HOSTS when sign-in is off, or
+// when the operator lists any names at all.
+func (s *Server) hostAllowed(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = config.NormalizeHost(strings.Trim(host, "[]"))
+	if _, err := netip.ParseAddr(host); err == nil || host == "localhost" {
+		return true
+	}
+	d := s.opt.Config.Dashboard
+	if slices.Contains(d.Hosts, host) {
+		return true
+	}
+	return d.Auth != config.AuthNone && len(d.Hosts) == 0
+}
+
+// providerError logs the detail of an upstream failure and returns a short
+// message with a reference the operator can find in the service log.
+func (s *Server) providerError(w http.ResponseWriter, what string, err error) {
+	ref := randomToken()[:10]
+	s.opt.Log.Error(what+" failed", "reference", ref, "error", err)
+	writeError(w, http.StatusBadGateway, fmt.Sprintf("%s failed; the service log has the detail under reference %s", what, ref))
 }
 
 // private requires a session, and for writes a matching CSRF token and a
@@ -209,7 +245,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "the request was refused")
 		return
 	}
-	ip := clientIP(r)
+	ip := s.auth.clientIP(r)
+	if r.Header.Get("X-Forwarded-For") != "" && len(s.auth.trusted) == 0 {
+		s.proxyHint.Do(func() {
+			s.opt.Log.Warn("dashboard sign-ins arrive through a proxy; set DASHBOARD_TRUSTED_PROXIES so a lockout counts each visitor, not the proxy")
+		})
+	}
 	if wait := s.auth.lockedOut(ip); wait > 0 {
 		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 		writeError(w, http.StatusTooManyRequests, "too many failed sign-ins; try again in a few minutes")
@@ -229,7 +270,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, sess := s.auth.newSession(ip)
-	http.SetCookie(w, s.auth.cookie(token, int(sessionTTL.Seconds())))
+	http.SetCookie(w, s.auth.cookie(r, token, int(sessionTTL.Seconds())))
 	writeJSON(w, http.StatusOK, sessionResponse{Authenticated: true, AuthMode: s.opt.Config.Dashboard.Auth,
 		CSRFToken: sess.csrf, Version: s.opt.Version})
 }
@@ -242,7 +283,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		}
 		s.auth.drop(token)
 	}
-	http.SetCookie(w, s.auth.cookie("", -1))
+	http.SetCookie(w, s.auth.cookie(r, "", -1))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -285,7 +326,7 @@ func (s *Server) settings() Settings {
 	}
 	return Settings{
 		AccountID: c.CloudflareAccountID, TunnelID: c.CloudflareTunnelID, TunnelTarget: c.TunnelTarget(),
-		Zones: append([]config.Zone{}, c.Zones...), RouterSource: c.RouterSource(), RouterEndpoint: endpoint,
+		Zones: append([]config.Zone{}, c.Zones...), RouterSource: c.RouterSource(), RouterEndpoint: config.RedactedEndpoint(endpoint),
 		Entrypoints: append([]string{}, c.TraefikEntrypoints...), ServiceEndpoint: c.TraefikServiceEndpoint,
 		SkipTLSRoutes: c.SkipTLSRoutes, OriginNoTLSVerify: c.OriginNoTLSVerify,
 		PollSeconds: c.PollInterval.Seconds(), ResyncSeconds: c.ResyncInterval.Seconds(),
@@ -318,7 +359,7 @@ func (s *Server) plan(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	p, err := s.opt.Engine.Preview(ctx)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		s.providerError(w, "the preview", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
@@ -333,7 +374,7 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, reconcile.ErrPaused):
 		writeError(w, http.StatusConflict, "syncing is paused; resume it first")
 	case err != nil && run.ID == "":
-		writeError(w, http.StatusBadGateway, err.Error())
+		s.providerError(w, "the sync", err)
 	default:
 		writeJSON(w, http.StatusOK, run)
 	}

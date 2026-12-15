@@ -10,7 +10,7 @@ services:
     environment:
       DASHBOARD_PASSWORD_FILE: /run/secrets/dashboard-password
       TUNNEL_PROFILES_KEY_FILE: /run/secrets/tunnel-profiles.key
-      DASHBOARD_SECURE_COOKIE: "${DASHBOARD_SECURE_COOKIE:-false}"
+      DASHBOARD_SECURE_COOKIE: "${DASHBOARD_SECURE_COOKIE:-auto}"
       DASHBOARD_UPDATE_CHECK: "${DASHBOARD_UPDATE_CHECK:-true}"
       TRAEFIK_API_ENDPOINT: ${TRAEFIK_API_ENDPOINT:?Set the private Traefik API URL}
       TRAEFIK_SERVICE_ENDPOINT: ${TRAEFIK_SERVICE_ENDPOINT:?Set the private Traefik HTTPS origin URL}

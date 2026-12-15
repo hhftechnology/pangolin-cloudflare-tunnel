@@ -93,6 +93,7 @@ services:
     environment:
       <<: *tunnel-env
       CLOUDFLARE_API_BASE_URL: http://cf-traefik:18081
+      CLOUDFLARE_API_ALLOW_HTTP: "true"
       TRAEFIK_API_ENDPOINT: http://gerbil:8080
     # The dashboard, for the recorded walkthrough.
     ports: [127.0.0.1:18480:8080]
@@ -110,6 +111,7 @@ services:
     environment:
       <<: *tunnel-env
       CLOUDFLARE_API_BASE_URL: http://cf-pangolin:18081
+      CLOUDFLARE_API_ALLOW_HTTP: "true"
       PANGOLIN_API_ENDPOINT: http://pangolin:3001/api/v1
       PANGOLIN_API_TOKEN: test-stack-placeholder-config-token
     ports: [127.0.0.1:18490:8080]

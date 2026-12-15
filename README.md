@@ -171,9 +171,11 @@ Deployment settings use environment variables. A setting marked *secret* can als
 | Variable | Default | Description |
 | --- | --- | --- |
 | `DASHBOARD_PASSWORD` | empty | Turns the dashboard on. 12 characters or more, *secret*. |
-| `DASHBOARD_AUTH` | `password` | `none` turns sign-in off. Use it only behind your own sign-in, such as Pangolin SSO. |
+| `DASHBOARD_AUTH` | `password` | `none` turns sign-in off. Use it only behind your own sign-in, such as Pangolin SSO. With `none` the dashboard answers only to IP addresses, `localhost` and the names in `DASHBOARD_HOSTS`, so another website can't reach it through DNS rebinding. |
 | `DASHBOARD_ADDR` | `:8080` | Address the dashboard and `/healthz` listen on. |
-| `DASHBOARD_SECURE_COOKIE` | `false` | Set to `true` when you serve the dashboard over HTTPS. |
+| `DASHBOARD_HOSTS` | empty | Comma-separated host names the dashboard answers to besides IP addresses and `localhost`, such as `tunnel.example.com`. Needed with `DASHBOARD_AUTH=none` when you open the dashboard by name. With a password, setting it limits the dashboard to these names. |
+| `DASHBOARD_TRUSTED_PROXIES` | empty | Comma-separated addresses or CIDR ranges of your reverse proxies, such as `172.18.0.0/16`. Sign-ins through them are counted by the visitor's `X-Forwarded-For` address, so a few wrong passwords from one visitor don't lock everyone out. |
+| `DASHBOARD_SECURE_COOKIE` | `auto` | `auto` marks the sign-in cookie Secure when you signed in over HTTPS, directly or through a proxy that sends `X-Forwarded-Proto: https`. `true` always marks it, `false` never does. |
 | `DASHBOARD_UPDATE_CHECK` | `true` | Check public GitHub releases and the official manager image tag from the server in the background. Set to `false` for an offline dashboard. |
 | `PANGOLIN_API_TOKEN` | empty | Bearer token for `PANGOLIN_API_ENDPOINT`: the `traefik.config_token` from Pangolin's `config/config.yml`, if it has one. *Secret*. |
 | `SKIP_TLS_ROUTES` | `true` | Skip routers whose TLS settings name domains or options. Pangolin 1.28 adds TLS domains when `prefer_wildcard_cert` is on, so set `false` to publish those routers. |
@@ -189,7 +191,8 @@ Deployment settings use environment variables. A setting marked *secret* can als
 | `DATA_DIR` | `/data` | Where dashboard settings and history are saved. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `LOG_FORMAT` | `text` | `json` for log collectors. |
-| `CLOUDFLARE_API_BASE_URL` | Cloudflare's API | Only for testing against the fake API. |
+| `CLOUDFLARE_API_BASE_URL` | Cloudflare's API | Only for testing against the fake API. Plain `http` is accepted only for a loopback address, so the token never travels in clear text. |
+| `CLOUDFLARE_API_ALLOW_HTTP` | `false` | Test stacks only: lets `CLOUDFLARE_API_BASE_URL` use plain `http` to a fake API in another container. |
 
 ### Cloudflare API token
 

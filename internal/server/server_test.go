@@ -120,6 +120,13 @@ func (h *harness) do(method, path string, body any, hdr map[string]string) (*htt
 		req.Header.Set(csrfHeader, h.csrf)
 	}
 	for k, v := range hdr {
+		if k == "Host" {
+			req.Host = v
+			continue
+		}
+		if k == "RemoteAddr" {
+			continue
+		}
 		req.Header.Set(k, v)
 	}
 	resp, err := h.client.Do(req)
