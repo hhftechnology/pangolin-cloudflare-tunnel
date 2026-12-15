@@ -445,6 +445,9 @@ func (c *Client) configuration(ctx context.Context) (map[string]json.RawMessage,
 // base is the ingress list the rules were planned from. When Cloudflare's
 // list no longer matches it, because someone changed a route in the
 // meantime, SetIngress writes nothing and returns ErrIngressChanged.
+// Cloudflare offers no version check on this endpoint, so a change made
+// between the read and the write is still overwritten; the engine reads
+// the routes back afterwards and reports a sync whose write did not stick.
 func (c *Client) SetIngress(ctx context.Context, base, rules []IngressRule) error {
 	if len(rules) == 0 || rules[len(rules)-1].Hostname != "" || rules[len(rules)-1].Path != "" {
 		return errors.New("ingress rules must end with a catch-all rule")

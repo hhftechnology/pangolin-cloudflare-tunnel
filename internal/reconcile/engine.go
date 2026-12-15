@@ -987,13 +987,20 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 				Result: "failed", Error: ingressErr.Error()})
 		}
 	}
-	// A successful PUT is not proof Cloudflare retained the JWT gate.
-	if ingressErr == nil && p.IngressChanged && (p.advancedEdit || slices.ContainsFunc(p.Hosts, func(h Host) bool { return h.AccessManaged && h.Status == StatusPublished })) {
+	// A successful PUT is not proof Cloudflare kept what was written: it
+	// has no version check on this endpoint, so a change made in the
+	// Cloudflare dashboard just after the write replaces it, and the JWT gate
+	// of a protected host may not be retained. Read the routes back.
+	if ingressErr == nil && p.IngressChanged {
 		latest, err := cf.Ingress(ctx)
 		if err != nil || !cloudflare.SameIngress(latest, p.Ingress) {
-			ingressErr = errors.New("protected ingress could not be verified after applying; DNS was not changed")
-			if p.advancedEdit {
+			switch {
+			case p.advancedEdit:
 				ingressErr = errors.New("the updated tunnel route or origin settings could not be verified; DNS was not changed")
+			case slices.ContainsFunc(p.Hosts, func(h Host) bool { return h.AccessManaged && h.Status == StatusPublished }):
+				ingressErr = errors.New("protected ingress could not be verified after applying; DNS was not changed")
+			default:
+				ingressErr = errors.New("the tunnel routes read back after the update differ from what was written, perhaps changed in Cloudflare at the same moment; DNS was not changed and the next sync tries again")
 			}
 			ops[0].Result, ops[0].Error = "failed", ingressErr.Error()
 			ops = append(ops, store.Operation{Kind: "ingress", Action: "verify", Target: "tunnel ingress", Result: "failed", Error: ingressErr.Error()})
