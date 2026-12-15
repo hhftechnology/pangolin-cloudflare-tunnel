@@ -258,7 +258,7 @@ pnpm walkthrough                           # records a video, a trace and a stil
 bash scripts/pace-walkthrough.sh test-results/<walkthrough-result> walkthrough.mp4 3
 ```
 
-The last argument is seconds per step (default: 3). CI keeps the original video, trace, step stills and paced MP4 in the `evidence-dashboard` and `evidence-pangolin-1.28.3` artifacts. Its summary lists the original videos and their durations.
+The last argument is seconds per step (default: 3). Screenshot and walkthrough commands are local only. GitHub Actions runs the functional tests without generating screenshot galleries or walkthrough videos.
 
 `pnpm e2e` starts the fake APIs and the service on loopback ports 18080 to 18082 by itself. To test the Kiri stack instead, run `E2E_BASE_URL=http://127.0.0.1:8080 E2E_PASSWORD=local-dev-password pnpm exec playwright test`.
 

@@ -90,46 +90,8 @@ jobs:
         working-directory: web
         run: |
           pnpm exec playwright install --with-deps chromium
-          PCT_VIDEO=1 PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/e2e" pnpm run e2e
-          PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/e2e-pause-isolated" pnpm exec playwright test --grep 'pauses syncing, previews the pending change'
-      - name: Recorded walkthrough on the fake APIs
-        working-directory: web
-        env:
-          PCT_OUTPUT_DIR: ${{ runner.temp }}/evidence/walkthrough-fakes
-        run: pnpm run walkthrough
-      - name: README screenshots
-        working-directory: web
-        run: pnpm run screenshots
-      - name: Build paced walkthrough videos from step stills
-        working-directory: web
-        run: |
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq ffmpeg
-          fi
-          for label in fakes; do
-            result="$RUNNER_TEMP/evidence/walkthrough-$label"
-            mapfile -d '' first_steps < <(find "$result" -type f -name '01-*.png' -print0)
-            if (( ${#first_steps[@]} != 1 )); then
-              echo "Expected one walkthrough result for $label." >&2
-              exit 1
-            fi
-            bash scripts/pace-walkthrough.sh "$(dirname "${first_steps[0]}")" "$result/paced.mp4"
-          done
-      - name: Evidence length
-        if: always()
-        run: ./scripts/evidence-length.sh "$RUNNER_TEMP/evidence"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: evidence-dashboard
-          path: ${{ runner.temp }}/evidence
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: screenshots
-          path: docs/screenshots/*/*.png
-          if-no-files-found: error
+          pnpm run e2e
+          PCT_OUTPUT_DIR="$RUNNER_TEMP/e2e-pause-isolated" pnpm exec playwright test --grep 'pauses syncing, previews the pending change'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -164,56 +126,6 @@ jobs:
           mkdir -p "$PCT_ARTIFACTS"
           go vet -tags pangolin ./test/pangolin
           go test -tags pangolin -count=1 -v -timeout=10m ./test/pangolin
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - name: Recorded walkthroughs on the real Pangolin stack
-        working-directory: web
-        env:
-          WALKTHROUGH: '1'
-          WALKTHROUGH_PANGOLIN_API: http://127.0.0.1:13000/api/v1
-          WALKTHROUGH_PANGOLIN_EMAIL: admin@example.com
-          # The disposable test stack's own placeholders, as in test/pangolin.
-          WALKTHROUGH_PANGOLIN_PASSWORD: 'Test-stack-0nly!'
-          WALKTHROUGH_PANGOLIN_ORG: pct-test
-          E2E_PASSWORD: test-stack-placeholder-password
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm exec playwright install --with-deps chromium
-          E2E_BASE_URL=http://127.0.0.1:18480 WALKTHROUGH_LABEL=traefik \
-            PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/walkthrough-traefik" pnpm exec playwright test
-          E2E_BASE_URL=http://127.0.0.1:18490 WALKTHROUGH_LABEL=pangolin \
-            PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/walkthrough-pangolin" pnpm exec playwright test
-      - name: Build paced walkthrough videos from step stills
-        working-directory: web
-        run: |
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq ffmpeg
-          fi
-          for label in traefik pangolin; do
-            result="$RUNNER_TEMP/evidence/walkthrough-$label"
-            mapfile -d '' first_steps < <(find "$result" -type f -name '01-*.png' -print0)
-            if (( ${#first_steps[@]} != 1 )); then
-              echo "Expected one walkthrough result for $label." >&2
-              exit 1
-            fi
-            bash scripts/pace-walkthrough.sh "$(dirname "${first_steps[0]}")" "$result/paced.mp4"
-          done
-      - name: Evidence length
-        if: always()
-        run: ./scripts/evidence-length.sh "$RUNNER_TEMP/evidence"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: evidence-pangolin-1.28.3
-          path: ${{ runner.temp }}/evidence
-          if-no-files-found: warn
       - name: Stack logs
         if: always()
         run: |
