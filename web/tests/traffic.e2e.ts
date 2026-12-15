@@ -24,7 +24,7 @@ test("traffic dashboard reads all profiles, changes scope and time window, and i
   await supplySnapshot(page);
   await signIn(page);
   const traffic = page
-    .getByRole("navigation", { name: "Dashboard" })
+    .locator("nav[data-wide-nav]")
     .getByRole("link", { name: "Traffic" });
   await traffic.focus();
   await page.keyboard.press("Enter");
@@ -50,12 +50,25 @@ test("traffic dashboard reads all profiles, changes scope and time window, and i
   const change = page.waitForRequest((r) =>
     r.url().includes("traffic/series?window=7d"),
   );
-  await page.getByRole("button", { name: "Last 7 days" }).click();
+  await page.getByRole("radio", { name: "Last 7 days" }).click();
   expect(new URL((await change).url()).searchParams.get("node")).toBe(
     "prod:com:grafana",
   );
 
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 320, height: 844 });
+  const windowPicker = page.getByRole("radiogroup", {
+    name: "Traffic time window",
+  });
+  expect(
+    await windowPicker.evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await expect(
+    windowPicker.getByRole("radio", { name: "Last 7 days" }),
+  ).toBeInViewport();
+  await page.getByRole("button", { name: "Interval data" }).press("Enter");
+  await expect(
+    page.getByRole("table", { name: "Intervals for grafana.example.com" }),
+  ).toBeVisible();
   await expect(
     page.getByRole("img", {
       name: "Cloudflare edge traffic for grafana.example.com",
@@ -85,7 +98,7 @@ if (process.env.TRAFFIC_SCREENSHOTS === "1" && !process.env.CI) {
       await page.setViewportSize({ width: 1440, height: 900 });
       await signIn(page);
       await page
-        .getByRole("navigation", { name: "Dashboard" })
+        .locator("nav[data-wide-nav]")
         .getByRole("link", { name: "Traffic" })
         .click();
       await expect(

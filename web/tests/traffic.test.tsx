@@ -53,7 +53,7 @@ it("shows the edge scope, sampled/partial status and chart, and allows changing 
       name: "Cloudflare edge traffic for grafana.example.com",
     }),
   ).toBeDefined();
-  await user.click(screen.getByRole("button", { name: "Last 24 hours" }));
+  await user.click(screen.getByRole("radio", { name: "Last 24 hours" }));
   expect(
     await screen.findByRole("img", {
       name: "Cloudflare edge traffic for grafana.example.com",

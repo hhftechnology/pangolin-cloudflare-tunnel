@@ -38,7 +38,8 @@ export {
   Heading,
   Skeleton,
 };
-export { Text } from "../yads/components/Text";
+import { Text } from "../yads/components/Text";
+export { Text };
 export { Dialog } from "../yads/components/Dialog";
 export { Switch } from "../yads/components/Switch";
 
@@ -46,7 +47,9 @@ export function Brand() {
   return (
     <div className="brand line">
       <img src="/favicon.svg" width="40" height="22" alt="" />
-      <span>Pangolin Tunnel</span>
+      <Text render={<span />} weight="semibold">
+        Pangolin Tunnel
+      </Text>
     </div>
   );
 }

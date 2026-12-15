@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,9 +14,6 @@ import {
   LayoutDashboard,
   LogOut,
   Moon,
-  PanelLeft,
-  Pause,
-  Play,
   RefreshCw,
   Settings as SettingsIcon,
   Sun,
@@ -38,12 +36,16 @@ import {
   Form,
   TextField,
   StatusBadge,
-  Icon as Glyph,
   Heading,
   LoadingPanel,
   Text,
 } from "./ui";
 import { AlertDialog } from "../yads/components/AlertDialog";
+import { AppShell } from "../yads/components/AppShell";
+import { MobileNav } from "../yads/components/Nav/MobileNav";
+import { NavItem } from "../yads/components/Nav/NavItem";
+import { SideNav } from "../yads/components/Nav/SideNav";
+import { TopBar } from "../yads/components/TopBar";
 import { Link } from "../yads/components/Link";
 import { Toast } from "../yads/components/Toast";
 import { focusRing } from "../yads/lib/focus";
@@ -301,6 +303,10 @@ function Dashboard({
   const updates = useUpdates(api);
   const [page, setPage] = useState<Page>(initialPage);
   const isTraffic = page === "Traffic";
+  const content = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+  }, [page]);
   const [collapsed, setCollapsed] = useState(false);
   const [modal, setModal] = useState<Modal>();
   const modalId = useRef(0);
@@ -424,163 +430,179 @@ function Dashboard({
     }
   }
 
+  const project = (
+    <>
+      <Text color="subtle" size="sm" className="px-2">
+        Version {session.version}
+      </Text>
+      <ProjectLinks />
+    </>
+  );
+  const navItems = (iconOnly: boolean) => (
+    <SideNav.Section header="Workspace">
+      {(Object.keys(tabs) as Page[]).map((name) => {
+        const href = "?view=" + name + "#" + name;
+        return (
+          <NavItem
+            key={name}
+            href={href}
+            selected={page === name}
+            startIcon={iconOnly ? tabs[name] : undefined}
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey
+              )
+                return;
+              event.preventDefault();
+              if (page !== name || location.hash !== "#" + name) {
+                window.history.pushState(null, "", href);
+                setPage(name);
+              }
+            }}
+          >
+            {name}
+          </NavItem>
+        );
+      })}
+    </SideNav.Section>
+  );
+  const modeLabel = dark ? "Switch to light mode" : "Switch to dark mode";
+  const logo = (
+    <img
+      className="size-full object-contain"
+      src="/favicon.svg"
+      alt="Pangolin Tunnel"
+      width="40"
+      height="40"
+    />
+  );
+
   return (
     <>
-      <div className={collapsed ? "shell collapsed" : "shell"}>
+      <AppShell>
         <a
           href={"#" + page}
           className={["dashboard-skip", ...focusRing].join(" ")}
           onClick={(event) => {
             event.preventDefault();
-            document.getElementById(page)?.focus();
+            content.current?.focus();
           }}
         >
           Skip to content
         </a>
-        <aside>
-          <div className="bar rail-head">
-            <Brand />
-            <Button
-              className="rail-toggle"
-              appearance="ghost"
-              aria-expanded={!collapsed}
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              startIcon={PanelLeft}
-              onClick={() => setCollapsed(!collapsed)}
-            />
-          </div>
-          <nav aria-label="Dashboard">
-            {(Object.keys(tabs) as Page[]).map((name) => {
-              const Icon = tabs[name];
-              return (
-                <a
-                  key={name}
-                  className={focusRing.join(" ")}
-                  href={"?view=" + name + "#" + name}
-                  onClick={(event) => {
-                    if (
-                      event.button !== 0 ||
-                      event.altKey ||
-                      event.ctrlKey ||
-                      event.metaKey ||
-                      event.shiftKey
-                    )
-                      return;
-                    event.preventDefault();
-                    if (page !== name || location.hash !== "#" + name) {
-                      window.history.pushState(
-                        null,
-                        "",
-                        event.currentTarget.href,
-                      );
-                      setPage(name);
-                    }
-                  }}
-                  aria-label={name}
-                  title={name}
-                  aria-current={page === name ? "page" : undefined}
-                >
-                  <Glyph icon={Icon} size="small" />
-                  <span>{name}</span>
-                </a>
-              );
-            })}
-          </nav>
-          <div className="rail-bottom">
-            <Text color="subtle" size="sm">
-              Project · {session.version}
-            </Text>
-            <ProjectLinks />
-          </div>
-          <button
-            type="button"
-            className={["mode", ...focusRing].join(" ")}
-            aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
-            onClick={() => setDark(!dark)}
-          >
-            <Glyph icon={dark ? Sun : Moon} size="small" />
-            <span>{dark ? "Light mode" : "Dark mode"}</span>
-          </button>
-        </aside>
-        <div className="workspace">
-          <header className="bar">
-            <div className="line">
-              <Heading level={1}>{page}</Heading>
-              {!isTraffic && profiles && profileId && !canWrite && (
-                <StatusBadge tone="wait">Inactive profile</StatusBadge>
-              )}
-              {!isTraffic && paused && canWrite && (
-                <StatusBadge tone="wait">Syncing paused</StatusBadge>
-              )}
-            </div>
-            <div className="line tight tools">
-              {!isTraffic && (
-                <>
-                  {profiles &&
-                    profileId &&
-                    (profiles.enabled || profiles.profiles.length > 1) && (
-                      <ProfilePicker
-                        profiles={profiles.profiles}
-                        selected={profileId}
-                        disabled={busy || !!modal}
-                        onSelect={onSelectProfile}
-                      />
-                    )}
-                  <Button
-                    appearance="ghost"
-                    aria-label="Refresh"
-                    startIcon={RefreshCw}
-                    onClick={() =>
-                      void (profileId ? refresh() : reloadProfiles())
-                    }
-                  />
-                  <Button
-                    appearance="secondary"
-                    startIcon={paused ? Play : Pause}
-                    disabled={busy || !state || !canWrite}
-                    onClick={() =>
-                      act(async () => {
-                        await api.pause(!paused);
-                        return paused
-                          ? "Syncing resumed."
-                          : "Syncing paused. Cloudflare stays as it is until you resume.";
-                      })
-                    }
-                  >
-                    {paused ? "Resume" : "Pause"}
-                  </Button>
-                  <Button
-                    startIcon={RefreshCw}
-                    disabled={busy || paused || !state || !canWrite}
-                    onClick={() =>
-                      act(async () => {
-                        const run = await api.sync();
-                        return run.result === "unchanged"
-                          ? "Everything is already in sync."
-                          : run.result === "success"
-                            ? "Sync finished."
-                            : run.result === "dry-run"
-                              ? "Dry run finished. Nothing was changed. See Activity."
-                              : "Sync finished with errors. See Activity.";
-                      })
-                    }
-                  >
-                    {busy ? "Syncing…" : "Sync now"}
-                  </Button>
-                </>
-              )}
-              {session.authMode === "password" && (
+        <SideNav
+          aria-label="Dashboard"
+          collapsed={collapsed}
+          onCollapsedChange={setCollapsed}
+          logo={logo}
+          top={
+            collapsed ? undefined : (
+              <Text size="sm" className="px-2">
+                Pangolin Tunnel
+              </Text>
+            )
+          }
+          bottom={collapsed ? undefined : project}
+        >
+          {navItems(collapsed)}
+        </SideNav>
+        <AppShell.Page>
+          <TopBar
+            className="max-sm:flex-wrap max-sm:[&>div]:basis-full max-sm:[&>div]:justify-start"
+            start={
+              <div className="line">
+                <Heading level={1}>{page}</Heading>
+                {!isTraffic && profiles && profileId && !canWrite && (
+                  <StatusBadge tone="wait">Inactive profile</StatusBadge>
+                )}
+                {!isTraffic && paused && canWrite && (
+                  <StatusBadge tone="wait">Syncing paused</StatusBadge>
+                )}
+              </div>
+            }
+            end={
+              <div className="line tools">
+                {!isTraffic && (
+                  <>
+                    {profiles &&
+                      profileId &&
+                      (profiles.enabled || profiles.profiles.length > 1) && (
+                        <ProfilePicker
+                          profiles={profiles.profiles}
+                          selected={profileId}
+                          disabled={busy || !!modal}
+                          onSelect={onSelectProfile}
+                        />
+                      )}
+                    <Button
+                      appearance="ghost"
+                      aria-label="Refresh"
+                      startIcon={RefreshCw}
+                      onClick={() =>
+                        void (profileId ? refresh() : reloadProfiles())
+                      }
+                    />
+                    <Button
+                      appearance="secondary"
+                      disabled={busy || !state || !canWrite}
+                      onClick={() =>
+                        act(async () => {
+                          await api.pause(!paused);
+                          return paused
+                            ? "Syncing resumed."
+                            : "Syncing paused. Cloudflare stays as it is until you resume.";
+                        })
+                      }
+                    >
+                      {paused ? "Resume" : "Pause"}
+                    </Button>
+                    <Button
+                      disabled={busy || paused || !state || !canWrite}
+                      onClick={() =>
+                        act(async () => {
+                          const run = await api.sync();
+                          return run.result === "unchanged"
+                            ? "Everything is already in sync."
+                            : run.result === "success"
+                              ? "Sync finished."
+                              : run.result === "dry-run"
+                                ? "Dry run finished. Nothing was changed. See Activity."
+                                : "Sync finished with errors. See Activity.";
+                        })
+                      }
+                    >
+                      {busy ? "Syncing…" : "Sync now"}
+                    </Button>
+                  </>
+                )}
                 <Button
                   appearance="ghost"
-                  aria-label="Sign out"
-                  startIcon={LogOut}
-                  disabled={busy}
-                  onClick={() => void signOut()}
+                  aria-label={modeLabel}
+                  startIcon={dark ? Sun : Moon}
+                  onClick={() => setDark(!dark)}
                 />
-              )}
-            </div>
-          </header>
-          <main id={page} className="stack" tabIndex={-1}>
+                {session.authMode === "password" && (
+                  <Button
+                    appearance="ghost"
+                    aria-label="Sign out"
+                    startIcon={LogOut}
+                    disabled={busy}
+                    onClick={() => void signOut()}
+                  />
+                )}
+              </div>
+            }
+          />
+          <AppShell.Content
+            ref={content}
+            id={page}
+            tabIndex={0}
+            className={focusRing.join(" ")}
+          >
             {error && (page !== "Dashboard" || !ui) && (
               <Banner
                 type="danger"
@@ -602,30 +624,41 @@ function Dashboard({
               !canWrite &&
               !isTraffic &&
               page !== "Settings" &&
-              (page !== "Dashboard" || !ui) && (
+              (page !== "Dashboard" || !ui) &&
+              !error && (
+                <Text color="subtle">
+                  This profile is inactive. Preview changes in Activity, then
+                  activate it in Settings.
+                </Text>
+              )}
+            {!profileId &&
+              profiles &&
+              !isTraffic &&
+              page !== "Settings" &&
+              !error && (
                 <Banner
                   type="info"
-                  title="This profile is inactive. Preview changes in Activity, then activate it from Settings when ready."
-                />
+                  title="No tunnel profiles"
+                  action={<Link href="#Settings">Open tunnel settings</Link>}
+                >
+                  Add a tunnel profile before managing hostnames.
+                </Banner>
               )}
-            {!profileId && profiles && !isTraffic && page !== "Settings" && (
-              <Banner
-                type="info"
-                title="No tunnel profile is configured."
-                action={<Link href="#Settings">Open tunnel settings</Link>}
-              />
-            )}
             {isTraffic ? (
-              <Traffic api={managementApi} />
+              <Traffic api={managementApi} showError={!error} />
             ) : ui ? (
               <Page page={page} ui={ui} />
             ) : (
               !error && (!profiles || !!profileId) && <LoadingPanel />
             )}
             <ManagerUpdate release={updates?.manager} />
-          </main>
-        </div>
-      </div>
+          </AppShell.Content>
+        </AppShell.Page>
+        <MobileNav aria-label="Dashboard" logo={logo}>
+          {navItems(false)}
+          <SideNav.Section header="Project">{project}</SideNav.Section>
+        </MobileNav>
+      </AppShell>
       {modal &&
         (modal.description ? (
           <AlertDialog

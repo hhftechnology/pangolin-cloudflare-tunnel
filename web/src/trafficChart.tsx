@@ -1,4 +1,7 @@
 import { useId } from "react";
+import { Accordion } from "../yads/components/Accordion";
+import { focusRing } from "../yads/lib/focus";
+import { Text } from "./ui";
 import { formatBytes, formatCount, type TrafficBucket } from "./traffic";
 
 const axisDate = new Intl.DateTimeFormat(undefined, {
@@ -28,7 +31,9 @@ export function TrafficChart({
   const textId = useId();
   if (!buckets.length)
     return (
-      <p className="traffic-placeholder subtle">No intervals to display.</p>
+      <Text className="traffic-placeholder" color="subtle">
+        No intervals to display.
+      </Text>
     );
   const base = plot.top + plot.height;
   const step = plot.width / buckets.length;
@@ -64,7 +69,8 @@ export function TrafficChart({
       >
         <title id={titleId}>Cloudflare edge traffic for {label}</title>
         <desc id={textId}>
-          Bars show requests. The line shows HTTP errors. A data table follows.
+          Bars show requests. The line shows HTTP errors. Expand Interval data
+          for exact counts and bytes.
         </desc>
         {[top, top / 2, 0].map((n) => (
           <g key={n} className="traffic-gridline">
@@ -117,33 +123,46 @@ export function TrafficChart({
           <i className="traffic-key-errors" aria-hidden="true" /> HTTP errors
           (4xx + 5xx)
         </span>
-        <span>Bytes are shown when you hover a bar.</span>
       </figcaption>
-      <div className="sr-only">
-        <table>
-          <caption>Intervals for {label}</caption>
-          <thead>
-            <tr>
-              <th scope="col">Interval</th>
-              <th scope="col">Requests</th>
-              <th scope="col">HTTP 4xx</th>
-              <th scope="col">HTTP 5xx</th>
-              <th scope="col">Response bytes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {buckets.map((b) => (
-              <tr key={b.start}>
-                <th scope="row">{fullDate.format(Date.parse(b.start))}</th>
-                <td>{formatCount(b.requests)}</td>
-                <td>{formatCount(b.clientErrors)}</td>
-                <td>{formatCount(b.serverErrors)}</td>
-                <td>{formatCount(b.bytes)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <Accordion className="traffic-intervals">
+        <Accordion.Item value="intervals">
+          <Accordion.Trigger>Interval data</Accordion.Trigger>
+          <Accordion.Panel>
+            <div
+              className={["traffic-interval-scroll", ...focusRing].join(" ")}
+              role="region"
+              aria-label="Traffic interval table"
+              tabIndex={0}
+            >
+              <table>
+                <caption>Intervals for {label}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Interval</th>
+                    <th scope="col">Requests</th>
+                    <th scope="col">HTTP 4xx</th>
+                    <th scope="col">HTTP 5xx</th>
+                    <th scope="col">Response bytes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {buckets.map((b) => (
+                    <tr key={b.start}>
+                      <th scope="row">
+                        {fullDate.format(Date.parse(b.start))}
+                      </th>
+                      <td>{formatCount(b.requests)}</td>
+                      <td>{formatCount(b.clientErrors)}</td>
+                      <td>{formatCount(b.serverErrors)}</td>
+                      <td>{formatCount(b.bytes)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
     </figure>
   );
 }

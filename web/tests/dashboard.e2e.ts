@@ -549,7 +549,8 @@ test("YADS navigation, reflow, and deferred hostname controls", async ({
 }, testInfo) => {
   test.setTimeout(120_000);
   await signIn(page);
-  const captures = process.env.PCT_YADS_SCREENSHOTS === "1";
+  test.setTimeout(120_000);
+  const captures = process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI;
   const widths = captures ? [1366, 390, 320] : [320];
   const themes = ["dark", "light"] as const;
   for (const theme of themes) {
@@ -562,23 +563,35 @@ test("YADS navigation, reflow, and deferred hostname controls", async ({
       for (const tab of [
         "Dashboard",
         "Services",
+        "Traffic",
         "Activity",
         "Settings",
       ] as const) {
         await open(page, tab);
-        const navLink = page
-          .getByRole("navigation", { name: "Dashboard" })
-          .getByRole("link", { name: tab });
-        await expect(navLink).toHaveAttribute("aria-current", "page");
+        if (width >= 768) {
+          const rail = page.locator("nav[data-wide-nav]");
+          const navLink = rail.getByRole("link", { name: tab, exact: true });
+          await expect(navLink).toHaveAttribute("aria-current", "page");
+          await expect(navLink.locator("svg")).toHaveCount(0);
+          await expect(navLink).toHaveCSS("text-decoration-line", "none");
+        } else {
+          await expect(page.locator("nav[data-wide-nav]")).not.toBeVisible();
+          await expect(
+            page
+              .locator("nav[data-mobile-nav]")
+              .getByRole("button", { name: tab, exact: true }),
+          ).toHaveAttribute("aria-expanded", "false");
+        }
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
-        if (width === 320) {
-          expect(
-            (await new AxeBuilder({ page }).analyze()).violations,
-            theme + " " + tab,
-          ).toEqual([]);
-        }
+        expect(
+          (await new AxeBuilder({ page }).analyze()).violations,
+          theme + " " + width + "px " + tab,
+        ).toEqual([]);
+        expect(
+          await page.getByRole("main").evaluate((el) => el.scrollTop),
+        ).toBe(0);
         if (captures) {
           await page.screenshot({
             path: testInfo.outputPath(
@@ -630,4 +643,159 @@ test("YADS navigation, reflow, and deferred hostname controls", async ({
       await page.keyboard.press("Escape");
     }
   }
+});
+
+test("the native desktop rail and phone sheet preserve navigation and keyboard focus", async ({
+  page,
+}, testInfo) => {
+  const captures = process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI;
+  await signIn(page);
+  const rail = page.locator("nav[data-wide-nav]");
+  const traffic = rail.getByRole("link", { name: "Traffic", exact: true });
+  await expect(traffic.locator("svg")).toHaveCount(0);
+  const logo = rail.getByRole("img", { name: "Pangolin Tunnel" });
+  const anchoredX = (await logo.boundingBox())!.x;
+  const motion = () =>
+    rail.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        property: style.transitionProperty,
+        duration: Math.max(
+          ...style.transitionDuration
+            .split(",")
+            .map((value) =>
+              value.trim().endsWith("ms")
+                ? parseFloat(value)
+                : parseFloat(value) * 1000,
+            ),
+        ),
+      };
+    });
+  await expect
+    .poll(() => rail.evaluate((element) => element.clientWidth))
+    .toBe(224);
+  if (captures)
+    await rail.screenshot({ path: testInfo.outputPath("rail-expanded.png") });
+  const normal = await motion();
+  expect(normal.property).toContain("width");
+  expect(normal.duration).toBeGreaterThan(100);
+  await rail.getByRole("button", { name: "Collapse", exact: true }).click();
+  await expect(
+    rail.getByRole("button", { name: "Expand", exact: true }),
+  ).toHaveAttribute("aria-expanded", "false");
+  await expect(traffic.locator("svg")).toHaveCount(1);
+  await expect
+    .poll(() => rail.evaluate((element) => element.clientWidth))
+    .toBe(56);
+  expect((await logo.boundingBox())!.x).toBe(anchoredX);
+  if (captures)
+    await rail.screenshot({ path: testInfo.outputPath("rail-collapsed.png") });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect
+    .poll(async () => (await motion()).duration)
+    .toBeLessThan(normal.duration);
+
+  await rail.getByRole("button", { name: "Expand", exact: true }).click();
+
+  await page.setViewportSize({ width: 320, height: 844 });
+  const phone = page.locator("nav[data-mobile-nav]");
+  await expect(rail).not.toBeVisible();
+  const home = phone.getByRole("button", { name: "Dashboard", exact: true });
+  await home.focus();
+  await page.keyboard.press("Enter");
+  const sheet = page.getByRole("dialog", { name: "Dashboard", exact: true });
+  await expect(sheet).toBeVisible();
+  await expect(
+    sheet.getByRole("link", { name: "Dashboard", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  if (captures)
+    await page.screenshot({
+      path: testInfo.outputPath("mobile-sheet-open.png"),
+      animations: "disabled",
+    });
+  await page.keyboard.press("Escape");
+  await expect(home).toBeFocused();
+  await home.press("Enter");
+  await sheet
+    .getByRole("link", { name: "Settings", exact: true })
+    .press("Enter");
+  await expect(sheet).not.toBeVisible();
+  await expect(
+    phone.getByRole("button", { name: "Settings", exact: true }),
+  ).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: "Settings", level: 1 }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Dashboard", level: 1 }),
+  ).toBeVisible();
+});
+
+test("sign-in, loading, empty and recoverable page errors follow the dashboard shell", async ({
+  page,
+  baseURL,
+}, testInfo) => {
+  const captures = process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI;
+  const capture = async (name: string) => {
+    if (captures) {
+      await page.screenshot({
+        path: testInfo.outputPath(name + ".png"),
+        animations: "disabled",
+      });
+    }
+  };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await capture("mobile-sign-in");
+
+  let release: () => void = () => {};
+  const initial = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let failing = false;
+  let loadComplete = false;
+  const empty = dashboardFixture();
+  empty.status.hosts = [];
+  empty.rules = [];
+  await page.route("**/api/state", async (route) => {
+    if (!loadComplete) await initial;
+    if (failing) {
+      deliberateFailures.add(baseURL + "/api/state 503");
+      return route.fulfill({
+        status: 503,
+        json: { error: "Router service is restarting." },
+      });
+    }
+    return route.fulfill({ json: empty });
+  });
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  try {
+    await expect(
+      page.getByRole("status").filter({ hasText: "Loading…" }),
+    ).toHaveCount(1);
+    await capture("mobile-loading");
+  } finally {
+    loadComplete = true;
+    release();
+  }
+  await open(page, "Services");
+  await expect(page.getByText("No hostnames yet")).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await capture("mobile-empty");
+
+  failing = true;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText("Router service is restarting.")).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await capture("mobile-recoverable-error");
+  failing = false;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(
+    page.getByText("Router service is restarting."),
+  ).not.toBeVisible();
 });

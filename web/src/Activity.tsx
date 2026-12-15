@@ -81,13 +81,9 @@ export function Activity({ ui }: { ui: Ui }) {
         </Button>
       </div>
       {error && (
-        <Banner
-          type="danger"
-          title="Couldn’t load pending changes"
-          onDismiss={() => setError("")}
-        >
-          {error}
-        </Banner>
+        <Text role="alert" color="danger">
+          Couldn’t load pending changes. {error}
+        </Text>
       )}
       {checking && <LoadingPanel label="Checking pending changes…" />}
       {plan && (
@@ -223,27 +219,38 @@ export function PlanView({ plan }: { plan: Plan }) {
   const held = plan.ingressHeld ?? [];
   const unreadable = plan.unreadableZones ?? [];
   const nothing = !plan.ingressChanged && dns.length === 0;
+  const warnings = [...new Set(plan.warnings ?? [])];
+  const incomplete =
+    warnings.length > 0 || unreadable.length > 0 || held.length > 0;
   return (
     <div className="stack">
-      {(plan.warnings ?? []).map((w) => (
-        <Banner key={w} type="warning" title={w} />
-      ))}
-      {unreadable.length > 0 && (
-        <Banner
-          type="warning"
-          title={
-            "DNS could not be read for " +
-            plural(unreadable.length, "zone") +
-            ", so its records are left as they are."
-          }
-        />
+      {incomplete && (
+        <Banner type="warning" title="Preview has warnings">
+          <ul className="pl-4 list-disc">
+            {warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+            {unreadable.length > 0 && (
+              <li>
+                Could not read DNS for {plural(unreadable.length, "zone")}.
+                Those records were left alone.
+              </li>
+            )}
+            {held.length > 0 && (
+              <li>
+                Kept {plural(held.length, "route")} until its router can be read
+                again.
+              </li>
+            )}
+          </ul>
+        </Banner>
       )}
       {nothing ? (
-        <p>
-          {unreadable.length > 0
-            ? "Nothing else would change."
+        <Text>
+          {incomplete
+            ? "No changes are planned for the parts that could be verified."
             : "Cloudflare already matches. A sync would change nothing."}
-        </p>
+        </Text>
       ) : (
         <>
           <Text color="subtle">

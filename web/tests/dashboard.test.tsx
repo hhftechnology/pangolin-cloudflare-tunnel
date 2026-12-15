@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "../src/App";
+import { PlanView } from "../src/Activity";
 import type { Session, State } from "../src/api";
 import { environmentProfile, host, state as fixture } from "./fixtures";
 
@@ -372,6 +373,29 @@ it("follows the YADS golden rules: semantic tokens only, no raw colors or theme 
     /#[a-f0-9]{3,8}\b|(?:oklch|hsl|rgb)a?\(|--[\w-]+\s*:|\.dark\b|@theme|:root|var\(--color-/i,
   );
   expect(css).not.toMatch(/prefers-reduced-motion/);
+  const themeCSS = readFileSync("yads/styles/theme.css", "utf8");
+  for (const [, token] of css.matchAll(/var\((--[\w-]+)/g)) {
+    expect(themeCSS, token).toContain(token + ":");
+  }
+  for (const [property] of css.matchAll(
+    /(?:gap|padding|margin)[\w-]*:[^;]+rem[^;]*;/g,
+  )) {
+    for (const [, number] of property.matchAll(/(\d+(?:\.\d+)?)rem/g)) {
+      expect(Number(number) * 4, property).toBe(Math.round(Number(number) * 4));
+    }
+  }
+  const shell = readFileSync("src/App.tsx", "utf8");
+  for (const name of [
+    "AppShell",
+    "SideNav",
+    "MobileNav",
+    "TopBar",
+    "NavItem",
+  ]) {
+    expect(shell).toMatch(new RegExp("<" + name + "\\b"));
+  }
+  expect(css).not.toMatch(/aside nav|rail-toggle|rail-head/);
+
   for (const file of readdirSync("src").filter((f) => f.endsWith(".tsx"))) {
     const source = readFileSync("src/" + file, "utf8");
     expect(source, file).not.toMatch(/\bdark:|style=\{\{|#[a-f0-9]{6}\b/i);
@@ -853,9 +877,7 @@ it("lets a profile-only installation recover from a catalogue error without unsc
   await user.click(
     screen.getByRole("button", { name: "Retry loading tunnels" }),
   );
-  expect(
-    await screen.findByText("No tunnel profile is configured."),
-  ).toBeDefined();
+  expect(await screen.findByText("No tunnel profiles")).toBeDefined();
   await user.click(screen.getByRole("link", { name: "Open tunnel settings" }));
   expect(
     await screen.findByRole("button", { name: "Add tunnel profile" }),
@@ -908,4 +930,27 @@ it("accepts a write-only Analytics Read token while a profile is active", async 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(document.body.textContent).not.toContain(token);
   expect(JSON.stringify(localStorage)).not.toContain(token);
+});
+
+it("uses one preview warning and does not claim an unverified plan already matches", () => {
+  render(
+    <PlanView
+      plan={{
+        hosts: [],
+        ingressChanged: false,
+        ingressAdded: [],
+        ingressRemoved: [],
+        dns: [],
+        warnings: [
+          "An existing path must be kept.",
+          "An existing path must be kept.",
+        ],
+        unreadableZones: ["example.com"],
+        ingressHeld: ["app.example.com"],
+      }}
+    />,
+  );
+  expect(screen.getAllByText("Preview has warnings")).toHaveLength(1);
+  expect(screen.getAllByText("An existing path must be kept.")).toHaveLength(1);
+  expect(screen.queryByText(/Cloudflare already matches/)).toBeNull();
 });
