@@ -1,6 +1,7 @@
 package traefik
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,8 +72,12 @@ func (c *PangolinClient) Routers(ctx context.Context) ([]Router, error) {
 		return nil, errors.New("pangolin API response was interrupted or too large")
 	}
 	var cfg pangolinConfig
-	if err := json.Unmarshal(body, &cfg); err != nil || cfg.HTTP == nil {
+	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) || json.Unmarshal(body, &cfg) != nil {
 		return nil, errors.New("pangolin API returned an invalid Traefik configuration")
+	}
+	if cfg.HTTP == nil {
+		// Pangolin 1.28.3 answers {} when it has no resources at all.
+		return []Router{}, nil
 	}
 	routers := make([]Router, 0, len(cfg.HTTP.Routers))
 	for _, name := range slices.Sorted(maps.Keys(cfg.HTTP.Routers)) {

@@ -285,10 +285,24 @@ func TestPangolinRouters(t *testing.T) {
 }
 
 func TestPangolinRejectsBadDocuments(t *testing.T) {
-	for _, body := range []string{"{}", "[]", "nope", `{"http":null}`} {
+	for _, body := range []string{"[]", "nope", "null", `"http"`} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
 		if _, err := NewPangolinClient(srv.URL, "").Routers(context.Background()); err == nil {
 			t.Errorf("%s accepted", body)
+		}
+		srv.Close()
+	}
+}
+
+// Pangolin 1.28.3 answers {} while it has no resources, so that is an empty
+// list, not an error: otherwise the service never syncs and reports itself
+// unhealthy on a fresh install.
+func TestPangolinWithNoResources(t *testing.T) {
+	for _, body := range []string{"{}", " {}\n", `{"http":{"middlewares":{}}}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
+		routers, err := NewPangolinClient(srv.URL, "").Routers(context.Background())
+		if err != nil || routers == nil || len(routers) != 0 {
+			t.Errorf("%q: routers %v, err %v", body, routers, err)
 		}
 		srv.Close()
 	}
