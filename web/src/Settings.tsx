@@ -152,6 +152,13 @@ export function Settings({ ui }: { ui: Ui }) {
           </Row>
           <Row label="Skip origin certificate check" env="ORIGIN_NO_TLS_VERIFY">
             {yesNo(s.originNoTLSVerify)}
+            {s.originNoTLSVerify && (
+              <Text color="subtle" size="sm">
+                Routes reach the origin without checking its certificate. Set
+                ORIGIN_NO_TLS_VERIFY=false once the origin has a certificate
+                Cloudflare can check.
+              </Text>
+            )}
           </Row>
           <Row label="Ignored hostnames" env="IGNORE_PATTERNS">
             {s.ignorePatterns.length

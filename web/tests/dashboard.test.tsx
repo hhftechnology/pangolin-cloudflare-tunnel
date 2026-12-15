@@ -1214,3 +1214,11 @@ it("keeps polling with a dialog open and says when the state changed", async () 
     vi.useRealTimers();
   }
 });
+
+it("warns on Settings that origin certificates are not checked", async () => {
+  history.replaceState(null, "", "/#Settings");
+  setup();
+  expect(
+    await screen.findByText(/without checking its certificate/),
+  ).toBeDefined();
+});

@@ -1,5 +1,8 @@
 import {
   Activity as KeepMounted,
+  Component,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -53,12 +56,57 @@ import { Toast } from "../yads/components/Toast";
 import { focusRing } from "../yads/lib/focus";
 import { Overview, ProjectLinks } from "./Overview";
 import { Services } from "./Services";
-import { Traffic } from "./Traffic";
 import { Activity, useActivityPreview } from "./Activity";
-import { Settings } from "./Settings";
 import { ManagerUpdate, useUpdates } from "./UpdateNotice";
 import { ProfilePicker, Profiles } from "./Profiles";
 import { readTheme, saveTheme } from "./theme";
+
+// Traffic and Settings load on first use, which keeps the first download
+// small on a phone or a slow tunnel.
+const Traffic = lazy(() =>
+  import("./Traffic").then((module) => ({ default: module.Traffic })),
+);
+const Settings = lazy(() =>
+  import("./Settings").then((module) => ({ default: module.Settings })),
+);
+
+// LazyPage shows a placeholder while a page's code loads, and a way out if
+// it could not be loaded, without taking down the rest of the dashboard.
+class LazyPage extends Component<
+  { children: ReactNode; label: string },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed)
+      return (
+        <Banner
+          type="danger"
+          title={"Couldn’t load " + this.props.label}
+          action={
+            <Button appearance="secondary" onClick={() => location.reload()}>
+              Reload page
+            </Button>
+          }
+        >
+          The dashboard may have been updated. Reloading the page fetches the
+          current version.
+        </Banner>
+      );
+    return (
+      <Suspense
+        fallback={<LoadingPanel label={"Loading " + this.props.label + "…"} />}
+      >
+        {this.props.children}
+      </Suspense>
+    );
+  }
+}
 
 export function App() {
   const [session, setSession] = useState<Session>();
@@ -671,7 +719,9 @@ function Dashboard({
                     : undefined
                 }
               >
-                <Traffic api={managementApi} showError={!error} />
+                <LazyPage label="Traffic">
+                  <Traffic api={managementApi} showError={!error} />
+                </LazyPage>
               </div>
             </KeepMounted>
             {!isTraffic && (
@@ -806,7 +856,11 @@ function Page({
     case "Activity":
       return <Activity ui={ui} previewTrigger={previewTrigger} />;
     case "Settings":
-      return <Settings ui={ui} />;
+      return (
+        <LazyPage label="Settings">
+          <Settings ui={ui} />
+        </LazyPage>
+      );
     default:
       return <Overview ui={ui} />;
   }
