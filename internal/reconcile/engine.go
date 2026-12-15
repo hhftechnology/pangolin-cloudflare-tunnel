@@ -1019,6 +1019,13 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 		case c.Action == "create":
 			_, err = cf.CreateDNS(ctx, c.ZoneID, rec)
 		case c.Action == "update":
+			// An update overwrites the whole record, so carry over the tags
+			// and, for a record that stays a CNAME, the settings that were
+			// set on it in Cloudflare.
+			rec.Tags = slices.Clone(c.base.Tags)
+			if c.base.Type == "CNAME" {
+				rec.Settings = slices.Clone(c.base.Settings)
+			}
 			if err = verifyDNSMutation(ctx, cf, c); err == nil {
 				err = cf.UpdateDNS(ctx, c.ZoneID, c.RecordID, rec)
 			}

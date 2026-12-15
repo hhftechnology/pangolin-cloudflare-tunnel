@@ -1,7 +1,9 @@
 package reconcile
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -36,7 +38,35 @@ func sameAddress(a, b cloudflare.DNSRecord, includeID bool) bool {
 	}
 	// Cloudflare can reorder tag lists.
 	a.Tags, b.Tags = slices.Sorted(slices.Values(a.Tags)), slices.Sorted(slices.Values(b.Tags))
+	// Settings are compared by value: key order and spacing can differ
+	// between Cloudflare's list and single-record answers.
+	if !sameSettings(a.Settings, b.Settings) {
+		return false
+	}
+	a.Settings, b.Settings = nil, nil
 	return reflect.DeepEqual(a, b)
+}
+
+func sameSettings(a, b json.RawMessage) bool {
+	var x, y any
+	if len(bytes.TrimSpace(a)) > 0 {
+		if json.Unmarshal(a, &x) != nil {
+			return bytes.Equal(a, b)
+		}
+	}
+	if len(bytes.TrimSpace(b)) > 0 {
+		if json.Unmarshal(b, &y) != nil {
+			return bytes.Equal(a, b)
+		}
+	}
+	empty := func(v any) bool {
+		m, ok := v.(map[string]any)
+		return v == nil || (ok && len(m) == 0)
+	}
+	if empty(x) && empty(y) {
+		return true
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 // verifyDNSMutation checks the identity and settings of the record behind
