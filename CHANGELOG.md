@@ -43,3 +43,14 @@
 - `latest` follows releases and `main` only. Development builds use the `dev` tag.
 - The token no longer needs Zero Trust Edit or User Details Read.
 - The example Compose file follows Pangolin 1.28.3's installer: Traefik v3.7.20 shares Gerbil's network, so the service reaches it as `gerbil`. `cloudflared` reads its token from the environment.
+- With `DASHBOARD_AUTH=none`, the dashboard answers only to IP addresses, `localhost` and the names in `DASHBOARD_HOSTS`, so another website can't reach it through DNS rebinding. `DASHBOARD_HOSTS` limits a password-protected dashboard the same way.
+- Sign-in lockout counts each visitor behind a reverse proxy listed in `DASHBOARD_TRUSTED_PROXIES`, groups IPv6 addresses by /64, keeps locked addresses when its table is full, and has a limit across all addresses.
+- `DASHBOARD_SECURE_COOKIE` defaults to `auto`: the session cookie is marked secure when the dashboard is reached over HTTPS, directly or through a proxy.
+- `CLOUDFLARE_API_BASE_URL` takes `http://` only on a loopback address, or with `CLOUDFLARE_API_ALLOW_HTTP=true` for test stacks, so the token is never sent in clear text by mistake.
+- The dashboard hides the query string of the router endpoint and shows a reference to the service log instead of a raw Cloudflare or Traefik error. CI checks the dashboard's dependencies with `pnpm audit`.
+- Deactivating a tunnel profile no longer blocks the other profiles while its last sync finishes, and cancels an activation still being checked.
+- Traefik's routers are read in pages of 1000, and a list that changed between pages is read again.
+- A sync that keeps failing on the same routers is retried at growing gaps, up to the resync interval, instead of on every poll.
+- Updating a DNS record keeps the tags and settings set on it in Cloudflare. The tunnel's routes are read back after each update, and a write replaced at the same moment marks the sync as failed.
+- The state file's folder is synced after each save. A Traffic window longer than Cloudflare keeps data for shows the part it has, with a note.
+- The dashboard keeps its page when reloading the profile list fails, reloads profiles on **Refresh**, shows a held sync as held, keeps updating with a dialog open, loads Traffic and Settings on first use, and says on Settings when origin certificates are not checked.
