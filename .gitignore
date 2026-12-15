@@ -2,6 +2,8 @@
 .env
 .env.local
 example/.env
+example/.env.*.local
+example/secrets/
 node_modules/
 web/dist/
 web/test-results/

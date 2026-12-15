@@ -126,7 +126,7 @@ export function Services({ ui }: { ui: Ui }) {
               />
             </InputGroup>
           </div>
-          {ui.state.settings.accessSetup && (
+          {!ui.readOnly && ui.state.settings.accessSetup && (
             <Button
               startIcon={Shield}
               appearance="secondary"
@@ -135,9 +135,11 @@ export function Services({ ui }: { ui: Ui }) {
               Add protected hostname
             </Button>
           )}
-          <Button startIcon={Plus} onClick={addRule}>
-            Add hostname
-          </Button>
+          {!ui.readOnly && (
+            <Button startIcon={Plus} onClick={addRule}>
+              Add hostname
+            </Button>
+          )}
         </div>
       </div>
       <div className="line tight" role="group" aria-label="Filter hostnames">
@@ -167,9 +169,11 @@ export function Services({ ui }: { ui: Ui }) {
             Hostnames appear here once Pangolin or Traefik has routers with a
             Host rule. You can also add one by hand.
           </p>
-          <Button startIcon={Plus} onClick={addRule}>
-            Add hostname
-          </Button>
+          {!ui.readOnly && (
+            <Button startIcon={Plus} onClick={addRule}>
+              Add hostname
+            </Button>
+          )}
         </Empty>
       ) : (
         <section className="panel" aria-label="Hostnames">
@@ -250,55 +254,57 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
           <span className="subtle small">{h.accessIssue}</span>
         )}
       </div>
-      <div className="line tight row-actions">
-        {h.accessManaged &&
-          !h.accessVerified &&
-          ui.state.settings.accessSetup && (
-            <Button
-              appearance="secondary"
-              onClick={() => openAccessEditor(ui, h)}
-            >
-              Resume
-            </Button>
+      {!ui.readOnly && (
+        <div className="line tight row-actions">
+          {h.accessManaged &&
+            !h.accessVerified &&
+            ui.state.settings.accessSetup && (
+              <Button
+                appearance="secondary"
+                onClick={() => openAccessEditor(ui, h)}
+              >
+                Resume
+              </Button>
+            )}
+          {rule ? (
+            <>
+              <Button
+                appearance="ghost"
+                aria-label={"Edit " + h.hostname}
+                startIcon={Pencil}
+                onClick={() =>
+                  ui.show(
+                    "Edit " + h.hostname,
+                    <RuleEditor ui={ui} rule={rule} />,
+                  )
+                }
+              />
+              <Button
+                appearance="ghost"
+                aria-label={"Remove " + h.hostname}
+                startIcon={Trash2}
+                onClick={() =>
+                  ui.show(
+                    "Remove " + h.hostname + "?",
+                    <RemoveRule ui={ui} rule={rule} />,
+                  )
+                }
+              />
+            </>
+          ) : (
+            h.source !== "manual" && (
+              <Button
+                appearance="ghost"
+                aria-label={"Edit " + h.hostname}
+                startIcon={Pencil}
+                onClick={() =>
+                  ui.show("Edit " + h.hostname, <HostEditor ui={ui} host={h} />)
+                }
+              />
+            )
           )}
-        {rule ? (
-          <>
-            <Button
-              appearance="ghost"
-              aria-label={"Edit " + h.hostname}
-              startIcon={Pencil}
-              onClick={() =>
-                ui.show(
-                  "Edit " + h.hostname,
-                  <RuleEditor ui={ui} rule={rule} />,
-                )
-              }
-            />
-            <Button
-              appearance="ghost"
-              aria-label={"Remove " + h.hostname}
-              startIcon={Trash2}
-              onClick={() =>
-                ui.show(
-                  "Remove " + h.hostname + "?",
-                  <RemoveRule ui={ui} rule={rule} />,
-                )
-              }
-            />
-          </>
-        ) : (
-          h.source !== "manual" && (
-            <Button
-              appearance="ghost"
-              aria-label={"Edit " + h.hostname}
-              startIcon={Pencil}
-              onClick={() =>
-                ui.show("Edit " + h.hostname, <HostEditor ui={ui} host={h} />)
-              }
-            />
-          )
-        )}
-      </div>
+        </div>
+      )}
     </li>
   );
 }

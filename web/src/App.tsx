@@ -26,6 +26,8 @@ import {
   type Api,
   type Session,
   type State,
+  type Updates,
+  type TunnelProfiles,
 } from "./api";
 import {
   Banner,
@@ -40,6 +42,8 @@ import { Overview, ProjectLinks, Footer } from "./Overview";
 import { Services } from "./Services";
 import { Activity } from "./Activity";
 import { Settings } from "./Settings";
+import { ManagerUpdate, useUpdates } from "./UpdateNotice";
+import { ProfilePicker, Profiles } from "./Profiles";
 import { readTheme, saveTheme } from "./theme";
 
 export function App() {
@@ -62,6 +66,10 @@ export function App() {
     () => client(session?.csrfToken, expire),
     [session?.csrfToken, expire],
   );
+  const scoped = useCallback(
+    (id: string) => client(session?.csrfToken, expire, id),
+    [session?.csrfToken, expire],
+  );
   if (error)
     return (
       <main className="gate">
@@ -80,8 +88,9 @@ export function App() {
     );
   if (!session.authenticated) return <SignIn done={setSession} />;
   return (
-    <Dashboard
+    <ProfileDashboard
       api={api}
+      scoped={scoped}
       session={session}
       logout={async () => {
         // Sign out in the browser only once the server has ended the
@@ -134,11 +143,14 @@ type Modal = { id: number; title: string; content: ReactNode };
 export type Ui = {
   api: Api;
   state: State;
+  updates?: Updates;
   refresh: () => Promise<void>;
   show: (title: string, content: ReactNode) => void;
   showScoped: (title: string, render: (close: () => void) => ReactNode) => void;
   close: () => void;
   navigate: (page: Page) => void;
+  readOnly?: boolean;
+  managedProfile?: boolean;
 };
 
 export const POLL_INTERVAL = 5000;
@@ -150,16 +162,108 @@ function initialPage(): Page {
   return Object.hasOwn(tabs, hash) ? (hash as Page) : "Dashboard";
 }
 
-function Dashboard({
+function ProfileDashboard({
   api,
+  scoped,
   session,
   logout,
 }: {
   api: Api;
+  scoped: (id: string) => Api;
   session: Session;
   logout: () => Promise<void>;
 }) {
+  const [catalogue, setCatalogue] = useState<TunnelProfiles>();
+  const [preferred, setPreferred] = useState("default");
+  const [error, setError] = useState("");
+  const reload = useCallback(
+    async (select?: string, signal?: AbortSignal) => {
+      setError("");
+      try {
+        const list = await api.profiles(signal);
+        if (signal?.aborted) return;
+        setCatalogue(list);
+        if (select) setPreferred(select);
+      } catch (e) {
+        if (signal?.aborted) return;
+        setCatalogue(undefined);
+        setError(errorText(e));
+      }
+    },
+    [api],
+  );
+
+  useEffect(() => {
+    const request = new AbortController();
+    void reload(undefined, request.signal);
+    return () => request.abort();
+  }, [reload]);
+
+  const profile =
+    catalogue?.profiles.find((p) => p.id === preferred) ??
+    catalogue?.profiles[0];
+  const id = profile?.id;
+  const scopedApi = useMemo(() => (id ? scoped(id) : api), [api, id, scoped]);
+
+  if (!catalogue) {
+    return (
+      <main className="gate">
+        {error ? (
+          <Banner
+            type="danger"
+            title={error}
+            action={
+              <Button appearance="secondary" onClick={() => void reload()}>
+                Retry loading tunnels
+              </Button>
+            }
+          />
+        ) : (
+          <p role="status">Loading tunnel profiles…</p>
+        )}
+      </main>
+    );
+  }
+
+  return (
+    <Dashboard
+      key={profile ? profile.id + ":" + String(profile.active) : "no-profile"}
+      api={scopedApi}
+      session={session}
+      logout={logout}
+      profileId={profile?.id}
+      canWrite={profile?.active === true}
+      profiles={catalogue}
+      reloadProfiles={reload}
+      onSelectProfile={setPreferred}
+      managementApi={api}
+    />
+  );
+}
+
+function Dashboard({
+  api,
+  session,
+  logout,
+  profileId,
+  canWrite,
+  profiles,
+  reloadProfiles,
+  onSelectProfile,
+  managementApi,
+}: {
+  api: Api;
+  session: Session;
+  logout: () => Promise<void>;
+  profileId?: string;
+  canWrite: boolean;
+  profiles?: TunnelProfiles;
+  reloadProfiles: (select?: string) => Promise<void>;
+  onSelectProfile: (select: string) => void;
+  managementApi: Api;
+}) {
   const [state, setState] = useState<State>();
+  const updates = useUpdates(api);
   const [page, setPage] = useState<Page>(initialPage);
   const [collapsed, setCollapsed] = useState(false);
   const [modal, setModal] = useState<Modal>();
@@ -204,13 +308,13 @@ function Dashboard({
   // Poll again a few seconds after the last answer, never on a fixed beat,
   // so a slow service is never sent a second request while one is waiting.
   useEffect(() => {
-    if (modal) return;
+    if (modal || !profileId) return;
     const stop = startPolling(refresh, POLL_INTERVAL);
     return () => {
       stop();
       inflight.current?.abort();
     };
-  }, [refresh, modal]);
+  }, [refresh, modal, profileId]);
 
   const close = () => setModal(undefined);
   const closeModal = (id: number) =>
@@ -222,11 +326,14 @@ function Dashboard({
   const ui: Ui | undefined = state && {
     api,
     state,
+    updates,
     refresh,
     show: (title, content) => showScoped(title, () => content),
     showScoped,
     close,
     navigate: setPage,
+    readOnly: !canWrite,
+    managedProfile: !!profileId && profileId !== "default",
   };
   const paused = state?.status.paused ?? false;
 
@@ -311,19 +418,34 @@ function Dashboard({
           <header className="bar">
             <div className="line">
               <h1>{page}</h1>
-              {paused && <StatusBadge tone="wait">Syncing paused</StatusBadge>}
+              {profiles && profileId && !canWrite && (
+                <StatusBadge tone="wait">Inactive profile</StatusBadge>
+              )}
+              {paused && canWrite && (
+                <StatusBadge tone="wait">Syncing paused</StatusBadge>
+              )}
             </div>
             <div className="line tight tools">
+              {profiles &&
+                profileId &&
+                (profiles.enabled || profiles.profiles.length > 1) && (
+                  <ProfilePicker
+                    profiles={profiles.profiles}
+                    selected={profileId}
+                    disabled={busy || !!modal}
+                    onSelect={onSelectProfile}
+                  />
+                )}
               <Button
                 appearance="ghost"
                 aria-label="Refresh"
                 startIcon={RefreshCw}
-                onClick={() => void refresh()}
+                onClick={() => void (profileId ? refresh() : reloadProfiles())}
               />
               <Button
                 appearance="secondary"
                 startIcon={paused ? Play : Pause}
-                disabled={busy || !state}
+                disabled={busy || !state || !canWrite}
                 onClick={() =>
                   act(async () => {
                     await api.pause(!paused);
@@ -337,7 +459,7 @@ function Dashboard({
               </Button>
               <Button
                 startIcon={RefreshCw}
-                disabled={busy || paused || !state}
+                disabled={busy || paused || !state || !canWrite}
                 onClick={() =>
                   act(async () => {
                     const run = await api.sync();
@@ -365,6 +487,7 @@ function Dashboard({
             </div>
           </header>
           <main className="stack">
+            <ManagerUpdate release={updates?.manager} />
             {error && (
               <Banner
                 type="danger"
@@ -379,10 +502,39 @@ function Dashboard({
                 onDismiss={() => setNotice("")}
               />
             )}
+            {page === "Settings" && profiles && (
+              <Profiles
+                catalogue={profiles}
+                api={managementApi}
+                refresh={reloadProfiles}
+                show={showScoped}
+              />
+            )}
+            {profileId && !canWrite && page !== "Settings" && (
+              <Banner
+                type="info"
+                title="This profile is inactive. Preview changes in Activity, then activate it from Settings when ready."
+              />
+            )}
+            {!profileId && profiles && page !== "Settings" && (
+              <Banner
+                type="info"
+                title="No tunnel profile is configured."
+                action={
+                  <Button
+                    appearance="secondary"
+                    onClick={() => setPage("Settings")}
+                  >
+                    Open tunnel settings
+                  </Button>
+                }
+              />
+            )}
             {ui ? (
               <Page page={page} ui={ui} />
             ) : (
-              !error && <p role="status">Loading…</p>
+              !error &&
+              (!profiles || !!profileId) && <p role="status">Loading…</p>
             )}
           </main>
           <Footer version={session.version} />

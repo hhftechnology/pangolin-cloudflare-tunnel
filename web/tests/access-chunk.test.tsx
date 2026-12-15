@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { state as fixture } from "./fixtures";
+import { environmentProfile, state as fixture } from "./fixtures";
 
 vi.mock("../src/AccessEditor", () => {
   throw new Error("fixture: lazy chunk could not be loaded");
@@ -28,7 +28,9 @@ it("contains a rejected Access chunk and leaves the dashboard usable", async () 
             authMode: "none",
             version: "fixture",
           }
-        : state,
+        : url.endsWith("/profiles")
+          ? { enabled: false, profiles: [environmentProfile] }
+          : state,
     ),
   );
   const expectedError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -36,7 +38,11 @@ it("contains a rejected Access chunk and leaves the dashboard usable", async () 
     render(<App />);
     const user = userEvent.setup();
     await user.click(
-      await screen.findByRole("button", { name: "Add protected hostname" }),
+      await screen.findByRole(
+        "button",
+        { name: "Add protected hostname" },
+        { timeout: 5000 },
+      ),
     );
     const dialog = await screen.findByRole("dialog");
     expect(

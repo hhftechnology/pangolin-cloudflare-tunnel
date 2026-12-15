@@ -137,3 +137,39 @@ it("keeps polling after a failed read and skips reads while hidden", async () =>
     vi.useRealTimers();
   }
 });
+
+it("isolates scoped requests and keeps the profile catalogue and its edits global", async () => {
+  const fetcher = vi.fn(async (_: string, __: RequestInit) =>
+    Response.json({}),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const api = client("fixture-csrf", undefined, "profile-2");
+  await api.state();
+  await api.plan();
+  await api.pause(true);
+  await api.profiles();
+  await api.updateProfile("profile-3", { label: "Renamed" });
+  await api.setProfileActive("profile-3", false);
+  await api.session();
+  expect(
+    fetcher.mock.calls.map(([path, init]) => [
+      path,
+      init.method,
+      new Headers(init.headers).get("X-PCT-Profile"),
+    ]),
+  ).toEqual([
+    ["/api/state", "GET", "profile-2"],
+    ["/api/plan", "GET", "profile-2"],
+    ["/api/pause", "PUT", "profile-2"],
+    ["/api/profiles", "GET", null],
+    ["/api/profiles/profile-3", "PUT", null],
+    ["/api/profiles/profile-3/deactivate", "POST", null],
+    ["/api/session", "GET", null],
+  ]);
+  expect(JSON.parse(String(fetcher.mock.calls[4]?.[1].body))).toEqual({
+    label: "Renamed",
+  });
+  expect(
+    new Headers(fetcher.mock.calls[5]?.[1].headers).get("X-CSRF-Token"),
+  ).toBe("fixture-csrf");
+});

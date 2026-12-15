@@ -2,6 +2,7 @@
 **
 !go.mod
 !main.go
+!tunnel_profiles.go
 !internal/
 !internal/**
 !cmd/

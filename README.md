@@ -1,9 +1,10 @@
 <div align="center">
   <img src="web/public/favicon.svg" width="120" alt="HHF Technology">
   <h1>Pangolin Cloudflare Tunnel</h1>
-  <p><strong>Publish your Pangolin resources through a Cloudflare Tunnel.<br>No open ports, no VPS, and a dashboard that shows what is live.</strong></p>
+  <p><strong>Publish multiple Pangolin domains through one or more Cloudflare tunnels.<br>One dashboard for routing, connector health, and updates.</strong></p>
   <p>
     <a href="#quick-start">Quick start</a> ·
+    <a href="#multiple-domains-and-tunnels">Multiple domains and tunnels</a> ·
     <a href="#the-dashboard">The dashboard</a> ·
     <a href="#configuration">Configuration</a> ·
     <a href="#upgrading-from-1x">Upgrading</a> ·
@@ -26,11 +27,11 @@
 
 ## What it does
 
-You create resources in Pangolin as usual. This service watches the routers that Pangolin gives Traefik and keeps your Cloudflare Tunnel in step:
+You create resources in Pangolin as usual. One manager reads your Pangolin or Traefik routers and keeps **one or more Cloudflare tunnels** in sync. Assign several domains to one tunnel, or give different domains their own tunnels. Pangolin with standalone Traefik works without Gerbil; the Gerbil layout is supported too.
 
-- Each hostname becomes a public hostname on your tunnel, routed to Traefik with the right Host header and TLS server name.
-- Each hostname gets a proxied CNAME to the tunnel in the matching Cloudflare zone.
-- When you delete a resource, its tunnel route and DNS record go away too.
+- Each eligible hostname becomes a public hostname on its assigned tunnel, routed to Traefik with the right Host header and TLS server name.
+- Each eligible hostname can get a proxied CNAME to its assigned tunnel in the matching Cloudflare zone.
+- When you delete a resource, the manager can remove the route it owns. DNS record removal depends on the profile's cleanup rules; UI-managed profiles do not automatically clean up DNS.
 - Pangolin SSO keeps working, because requests still pass through Traefik and Pangolin's `badger` middleware.
 
 It suits Unraid, NAS and homelab setups that want Cloudflare's network and DDoS protection in front of Pangolin, or a second way in next to Pangolin's WireGuard tunnels.
@@ -43,7 +44,9 @@ It suits Unraid, NAS and homelab setups that want Cloudflare's network and DDoS 
 
 ## Quick start
 
-You need a Cloudflare Tunnel run by `cloudflared`, an API token with the [permissions below](#cloudflare-api-token), and Docker Compose v2. The example matches the layout of Pangolin 1.28.3's installer, with Traefik v3.7.20 and Gerbil 1.6.1.
+Choose an [example Compose setup](example/README.md). The quick start below is for **one environment-configured tunnel**, which can serve **multiple domains**. For more than one tunnel, follow [Multiple domains and tunnels](#multiple-domains-and-tunnels) instead.
+
+You need a Cloudflare Tunnel run by `cloudflared`, an API token with the [permissions below](#cloudflare-api-token), and Docker Compose v2. This example matches Pangolin 1.28.3's installer layout with Traefik v3.7.20 and Gerbil 1.6.1.
 
 1. Copy the example settings and fill in your IDs and token:
 
@@ -66,6 +69,21 @@ The image runs as user 65532 on an empty base image, with a read-only filesystem
 ## The dashboard
 
 The dashboard is optional. Without `DASHBOARD_PASSWORD` the service runs headless, as earlier versions did, and only answers `/healthz`.
+
+### Update the manager image
+
+A dashboard notice appears only when a newer stable release has a matching image for this architecture on Docker Hub. Development builds are not compared with stable releases. The check runs at startup and every six hours; it does not send credentials or change containers.
+
+Read the linked release notes and back up the manager state before upgrading. Pin the manager's image to the named version in your Compose file, then pull and recreate only that service (called `traefik-cloudflare-tunnel` in the example; use your own service name):
+
+```sh
+docker compose pull traefik-cloudflare-tunnel
+docker compose up -d --no-deps traefik-cloudflare-tunnel
+```
+
+Confirm the new version, dashboard health and expected tunnel routes. The manager image and the `cloudflared` connector image are separate. This upgrade does not replace or restart the connector.
+
+Maintainers: a stable `vX.Y.Z` tag push creates a GitHub release only after CI publishes the versioned image and verifies the matching digest and both Linux architectures. Existing release notes are left untouched. Use repository tag protection to limit who can create release tags if your process requires it.
 
 ### Services
 
@@ -98,7 +116,7 @@ Each sync that changed something or failed, with every tunnel and DNS change. **
 
 ### Settings
 
-A read-only view of the configuration, with the environment variable behind each line. Tokens and the password are never shown.
+The environment-backed configuration is read-only. With encrypted profiles enabled, **Settings → Tunnel profiles** can add and manage Cloudflare profiles. Saved API tokens and the dashboard password are never shown.
 
 ## How syncing works
 
@@ -121,9 +139,9 @@ A read-only view of the configuration, with the environment variable behind each
 
 ## Configuration
 
-Every setting is an environment variable. A setting marked *secret* can also be read from a file, for example `CLOUDFLARE_API_TOKEN_FILE=/run/secrets/cf_token`.
+Deployment settings use environment variables. A setting marked *secret* can also be read from a file, for example `CLOUDFLARE_API_TOKEN_FILE=/run/secrets/cf_token`. Dashboard-managed profiles supply their account, tunnel, DNS zone/domain pairs, and API tokens in the UI instead.
 
-### Required
+### Required for the environment-backed tunnel
 
 | Variable | Description |
 | --- | --- |
@@ -134,7 +152,7 @@ Every setting is an environment variable. A setting marked *secret* can also be 
 | `TRAEFIK_ENTRYPOINTS` | Comma-separated entrypoints to publish, such as `web,websecure`. `TRAEFIK_ENTRYPOINT` still works. |
 | `TRAEFIK_API_ENDPOINT` or `PANGOLIN_API_ENDPOINT` | Where to read routers: Traefik's API, such as `http://gerbil:8080` with Pangolin's installer or `http://traefik:8080`, or Pangolin, such as `http://pangolin:3001/api/v1`. |
 
-### Zones (choose one pair)
+### Environment-backed zones (choose one pair)
 
 | Variable | Description |
 | --- | --- |
@@ -149,6 +167,7 @@ Every setting is an environment variable. A setting marked *secret* can also be 
 | `DASHBOARD_AUTH` | `password` | `none` turns sign-in off. Use it only behind your own sign-in, such as Pangolin SSO. |
 | `DASHBOARD_ADDR` | `:8080` | Address the dashboard and `/healthz` listen on. |
 | `DASHBOARD_SECURE_COOKIE` | `false` | Set to `true` when you serve the dashboard over HTTPS. |
+| `DASHBOARD_UPDATE_CHECK` | `true` | Check public GitHub releases and the official manager image tag from the server in the background. Set to `false` for an offline dashboard. |
 | `PANGOLIN_API_TOKEN` | empty | Bearer token for `PANGOLIN_API_ENDPOINT`: the `traefik.config_token` from Pangolin's `config/config.yml`, if it has one. *Secret*. |
 | `SKIP_TLS_ROUTES` | `true` | Skip routers whose TLS settings name domains or options. Pangolin 1.28 adds TLS domains when `prefer_wildcard_cert` is on, so set `false` to publish those routers. |
 | `ORIGIN_NO_TLS_VERIFY` | `true` | Don't check Traefik's certificate. You can change it per hostname in the dashboard. |
@@ -159,6 +178,7 @@ Every setting is an environment variable. A setting marked *secret* can also be 
 | `RESYNC_INTERVAL` | `5m` | Full resync, even without changes. `0` turns it off. |
 | `SYNC_MAX_REMOVE_PERCENT` | `50` | Hold back a sync that would remove more than this share of published hostnames (and at least 3). `0` turns the limit off. |
 | `DRY_RUN` | `false` | Plan and show every sync, but change nothing in Cloudflare. |
+| `TUNNEL_PROFILES_KEY_FILE` | empty | Path to a privately mounted standard-base64 32-byte key. Enables encrypted UI profiles; requires a password-protected dashboard and the official Cloudflare API. |
 | `DATA_DIR` | `/data` | Where dashboard settings and history are saved. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `LOG_FORMAT` | `text` | `json` for log collectors. |
@@ -170,6 +190,7 @@ Create a token at [dash.cloudflare.com/profile/api-tokens](https://dash.cloudfla
 
 - Account → Cloudflare Tunnel → Edit
 - Zone → DNS → Edit, for each zone you publish in
+- Zone → Zone → Read for UI-managed profiles, so the manager can validate the assigned zone IDs and domains
 
 A token made for 1.x, which also has Zero Trust Edit and User Details Read, keeps working.
 
@@ -206,6 +227,23 @@ Set `LOG_LEVEL=debug` for more detail. Logs never include the API token or the d
 The optional [Cloudflare Access setup](docs/cloudflare-access.md) links an existing reusable Allow policy,
 verifies connector-side enforcement, then publishes the new hostname. It does not change existing routes
 or policies.
+
+## Multiple domains and tunnels
+
+| Goal | How to configure it |
+| --- | --- |
+| Several domains on **one** tunnel | Use [the multi-zone environment example](example/.env.example) with one tunnel ID, or assign several zone/domain pairs to one dashboard profile. |
+| Different domains on **different** tunnels | Use [dashboard-managed profiles](example/README.md#multiple-tunnels-with-or-without-gerbil). Create one profile per existing tunnel, then preview and activate each profile separately. |
+| Ten or more distinct domains across multiple tunnels | Use the same profile manager: it supports up to **16 UI-managed tunnels**, with up to **16 domain assignments per profile**. No extra manager is needed. |
+
+A domain can belong to only one profile. Each tunnel needs a running
+connector. An existing environment-backed tunnel can remain as a read-only
+default profile beside the new profiles. The manager configures tunnels
+through the API; it does not install, launch, or upgrade `cloudflared`.
+
+See the [Compose examples](example/README.md) for standalone Traefik and
+Gerbil, or the [profile guide](docs/tunnel-profiles.md) for permissions and
+how to migrate safely.
 
 ## Develop and test
 

@@ -201,6 +201,11 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		protected := hasSSO(router.Middlewares)
 		redirect := redirectTwin(cfg, router, routerByName)
 		for _, name := range parsed.Hosts {
+			if cfg.IsolatedTunnelProfile {
+				if _, ok := cfg.ZoneFor(name); !ok {
+					continue
+				}
+			}
 			h, isNew := byName[name], false
 			if h == nil {
 				h, isNew = add(Host{Hostname: name, Source: source, Service: cfg.TraefikServiceEndpoint}), true
@@ -600,8 +605,14 @@ func describe(records []cloudflare.DNSRecord) string {
 // expresses intent but does not prove ownership of an existing route.
 func ownedWholeHost(cfg *config.Config, r cloudflare.IngressRule, managed map[string]bool) bool {
 	name := config.NormalizeHost(r.Hostname)
-	return name != "" && r.Path == "" &&
-		(managed[name] || sameService(r.Service) == sameService(cfg.TraefikServiceEndpoint))
+	if name == "" || r.Path != "" {
+		return false
+	}
+	if cfg.IsolatedTunnelProfile {
+		_, ok := cfg.ZoneFor(name)
+		return ok && managed[name]
+	}
+	return managed[name] || sameService(r.Service) == sameService(cfg.TraefikServiceEndpoint)
 }
 
 func managedHostSet(managed []string) map[string]bool {
@@ -701,14 +712,13 @@ func HeldRules(cfg *config.Config, current []cloudflare.IngressRule, hosts []Hos
 	for _, name := range managed {
 		mine[config.NormalizeHost(name)] = true
 	}
-	traefikService := sameService(cfg.TraefikServiceEndpoint)
 	var out []cloudflare.IngressRule
 	for _, r := range current {
 		name := config.NormalizeHost(r.Hostname)
 		if r.Path != "" || name == "" || published[name] {
 			continue
 		}
-		if mine[name] || sameService(r.Service) == traefikService {
+		if ownedWholeHost(cfg, r, mine) {
 			r.Hostname = name
 			out = append(out, r)
 		}

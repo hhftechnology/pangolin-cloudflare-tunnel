@@ -34,6 +34,7 @@ const env = {
   DATA_DIR: process.env.E2E_DATA_DIR ?? mkdtempSync(join(tmpdir(), "pct-e2e-")),
   DASHBOARD_ADDR: "127.0.0.1:" + ports.app,
   DASHBOARD_PASSWORD: password,
+  DASHBOARD_UPDATE_CHECK: "false",
   LOG_LEVEL: "warn",
 };
 
