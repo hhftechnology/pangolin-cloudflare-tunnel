@@ -81,19 +81,21 @@ test(`walkthrough (${label})`, async ({ page, baseURL }, info) => {
   await step("services list", async () => {
     await open(page, "Services");
     await expect(
-      page.getByRole("region", { name: "Hostnames" }).getByRole("listitem"),
+      page
+        .getByRole("region", { name: "Hostnames" })
+        .getByTestId("hostname-row"),
     ).not.toHaveCount(0);
   });
   for (const filter of ["Published", "Not published", "Needs attention"]) {
     await step(`filter ${filter}`, async () => {
-      await page.getByRole("button", { name: filter, exact: true }).click();
+      await page.getByRole("radio", { name: filter, exact: true }).click();
       await expect(
-        page.getByRole("button", { name: filter, exact: true }),
-      ).toHaveAttribute("aria-pressed", "true");
+        page.getByRole("radio", { name: filter, exact: true }),
+      ).toBeChecked();
     });
   }
   await step("all hostnames", async () => {
-    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("radio", { name: "All", exact: true }).click();
   });
   const first = await firstPublished(page);
   await step("search", async () => {
@@ -185,20 +187,22 @@ test(`walkthrough (${label})`, async ({ page, baseURL }, info) => {
 
   await step("activity history", async () => {
     await open(page, "Activity");
-    await expect(
-      page.getByRole("list", { name: "Sync history" }),
-    ).toBeVisible();
+    await expect(page.getByTestId("sync-history")).toBeVisible();
   });
   await step("one run opened", async () => {
-    await page.locator("details summary").first().click();
+    await page.getByTestId("sync-run-trigger").first().click();
   });
   await step("preview of the next sync", async () => {
     await page.getByRole("button", { name: "Preview changes" }).click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "Pending changes" }),
+    ).toBeVisible();
   });
   await step("preview closed", async () => {
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog")).toBeHidden();
+    await page.getByRole("button", { name: "Close preview" }).click();
+    await expect(
+      page.getByRole("region", { name: "Pending changes" }),
+    ).toBeHidden();
   });
 
   await step("syncing paused", async () => {
@@ -250,7 +254,7 @@ test(`walkthrough (${label})`, async ({ page, baseURL }, info) => {
 async function firstPublished(page: Page) {
   const rows = page
     .getByRole("region", { name: "Hostnames" })
-    .getByRole("listitem")
+    .getByTestId("hostname-row")
     .filter({ hasText: "Published" });
   await expect(rows.first()).toBeVisible();
   const names = await rows.getByTestId("hostname").allTextContents();

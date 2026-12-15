@@ -152,7 +152,7 @@ export async function open(
 ) {
   await page
     .getByRole("navigation", { name: "Dashboard" })
-    .getByRole("button", { name: tab })
+    .getByRole("link", { name: tab })
     .click();
   await expect(
     page.getByRole("heading", { name: tab, level: 1 }),
@@ -163,7 +163,7 @@ export async function open(
 export const hostRow = (page: Page, hostname: string) =>
   page
     .getByRole("region", { name: "Hostnames" })
-    .getByRole("listitem")
+    .getByTestId("hostname-row")
     .filter({ hasText: hostname });
 
 async function readState(context: APIRequestContext) {

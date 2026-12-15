@@ -1,17 +1,36 @@
 import { useEffect, useRef, useState } from "react";
 import { FileDiff, History } from "lucide-react";
-import { errorText, type DNSChange, type Plan, type Run } from "./api";
+import {
+  errorText,
+  type DNSChange,
+  type Operation,
+  type Plan,
+  type Run,
+} from "./api";
 import type { Ui } from "./App";
 import { runLabel, runTone } from "./Overview";
 import { triggerLabel } from "./hosts";
-import { Banner, Button, Empty, plural, StatusBadge, when } from "./ui";
+import { Accordion } from "../yads/components/Accordion";
+import {
+  Banner,
+  Button,
+  Empty,
+  Heading,
+  LoadingPanel,
+  plural,
+  StatusBadge,
+  Text,
+  when,
+} from "./ui";
 
 export function Activity({ ui }: { ui: Ui }) {
   const history = ui.state.history ?? [];
   const [checking, setChecking] = useState(false);
+  const [plan, setPlan] = useState<Plan>();
   const [error, setError] = useState("");
 
   const pending = useRef<AbortController | undefined>(undefined);
+  const previewButton = useRef<HTMLButtonElement>(null);
 
   useEffect(
     () => () => {
@@ -27,10 +46,10 @@ export function Activity({ ui }: { ui: Ui }) {
     pending.current = request;
     setChecking(true);
     setError("");
+    setPlan(undefined);
     try {
       const plan = await ui.api.plan(request.signal);
-      if (pending.current === request)
-        ui.show("Pending changes", <PlanView plan={plan} />);
+      if (pending.current === request) setPlan(plan);
     } catch (e) {
       if (pending.current === request) setError(errorText(e));
     } finally {
@@ -45,13 +64,14 @@ export function Activity({ ui }: { ui: Ui }) {
     <>
       <div className="bar heading">
         <div>
-          <h2>Sync history</h2>
-          <p className="subtle">
+          <Heading level={2}>Sync history</Heading>
+          <Text color="subtle">
             The last 50 syncs that changed something, failed or were started by
             hand.
-          </p>
+          </Text>
         </div>
         <Button
+          ref={previewButton}
           appearance="secondary"
           startIcon={FileDiff}
           disabled={checking}
@@ -61,7 +81,33 @@ export function Activity({ ui }: { ui: Ui }) {
         </Button>
       </div>
       {error && (
-        <Banner type="danger" title={error} onDismiss={() => setError("")} />
+        <Banner
+          type="danger"
+          title="Couldn’t load pending changes"
+          onDismiss={() => setError("")}
+        >
+          {error}
+        </Banner>
+      )}
+      {checking && <LoadingPanel label="Checking pending changes…" />}
+      {plan && (
+        <section className="panel summary" aria-labelledby="pending-title">
+          <div className="bar">
+            <Heading level={2} id="pending-title">
+              Pending changes
+            </Heading>
+            <Button
+              appearance="secondary"
+              onClick={() => {
+                setPlan(undefined);
+                previewButton.current?.focus();
+              }}
+            >
+              Close preview
+            </Button>
+          </div>
+          <PlanView plan={plan} />
+        </section>
       )}
       {history.length === 0 ? (
         <Empty title="No syncs yet">
@@ -71,43 +117,58 @@ export function Activity({ ui }: { ui: Ui }) {
           </p>
         </Empty>
       ) : (
-        <ul className="stack" aria-label="Sync history">
+        <Accordion
+          data-testid="sync-history"
+          className="stack"
+          aria-label="Sync history"
+          multiple
+        >
           {history.map((run) => (
             <RunCard key={run.id} run={run} />
           ))}
-        </ul>
+        </Accordion>
       )}
     </>
   );
 }
 
+const operationLabel: Record<Operation["result"], string> = {
+  success: "Succeeded",
+  failed: "Failed",
+  skipped: "Skipped",
+  planned: "Planned",
+};
+
 function RunCard({ run }: { run: Run }) {
   const ops = run.operations ?? [];
   const failed = ops.filter((o) => o.result === "failed").length;
   return (
-    <li className="panel">
-      <details>
-        <summary className="bar panel-head run-head">
-          <div className="line">
-            <History size={16} />
-            <div>
-              <strong>{runLabel[run.result]}</strong>
-              <p className="subtle small">
-                {when(run.startedAt)} ·{" "}
-                {triggerLabel[run.trigger] ?? run.trigger}
-              </p>
-            </div>
-          </div>
-          <div className="line tight">
-            <span className="subtle small">
-              {plural(ops.length, "change")}
-              {failed > 0 && ", " + failed + " failed"}
-            </span>
-            <StatusBadge tone={runTone(run.result)}>
-              {runLabel[run.result]}
-            </StatusBadge>
-          </div>
-        </summary>
+    <Accordion.Item
+      className="panel"
+      value={String(run.id)}
+      data-testid="sync-run"
+    >
+      <Accordion.Trigger
+        startIcon={History}
+        className="run-head"
+        data-testid="sync-run-trigger"
+      >
+        <div className="line">
+          <StatusBadge tone={runTone(run.result)}>
+            {runLabel[run.result]}
+          </StatusBadge>
+          <Text render={<span />} size="sm" color="subtle">
+            {when(run.startedAt)} · {triggerLabel[run.trigger] ?? run.trigger}
+          </Text>
+        </div>
+        <div className="line tight">
+          <span className="subtle small">
+            {plural(ops.length, "change")}
+            {failed > 0 && ", " + failed + " failed"}
+          </span>
+        </div>
+      </Accordion.Trigger>
+      <Accordion.Panel keepMounted>
         {run.error && <p className="row problem">{run.error}</p>}
         {ops.length === 0 ? (
           <p className="row subtle">{emptyRunText(run)}</p>
@@ -131,7 +192,7 @@ function RunCard({ run }: { run: Run }) {
                           : "off"
                     }
                   >
-                    {op.result}
+                    {operationLabel[op.result]}
                   </StatusBadge>
                   {op.error && (
                     <span className="problem small">{op.error}</span>
@@ -141,8 +202,8 @@ function RunCard({ run }: { run: Run }) {
             ))}
           </ul>
         )}
-      </details>
-    </li>
+      </Accordion.Panel>
+    </Accordion.Item>
   );
 }
 
@@ -185,9 +246,9 @@ export function PlanView({ plan }: { plan: Plan }) {
         </p>
       ) : (
         <>
-          <p className="subtle">
+          <Text color="subtle">
             Nothing has changed yet. These changes are made on the next sync.
-          </p>
+          </Text>
           {plan.ingressChanged && (
             <div className="diff stack">
               <strong>Tunnel routes</strong>
@@ -209,7 +270,7 @@ export function PlanView({ plan }: { plan: Plan }) {
             </div>
           )}
           {kept.length > 0 && (
-            <p className="subtle">
+            <Text color="subtle">
               Routes added outside this service stay as they are:{" "}
               {kept.map((h, i) => (
                 <span key={h}>
@@ -217,10 +278,10 @@ export function PlanView({ plan }: { plan: Plan }) {
                   <code>{h}</code>
                 </span>
               ))}
-            </p>
+            </Text>
           )}
           {held.length > 0 && (
-            <p className="subtle">
+            <Text color="subtle">
               Routes kept until their router can be read again:{" "}
               {held.map((h, i) => (
                 <span key={h}>
@@ -228,7 +289,7 @@ export function PlanView({ plan }: { plan: Plan }) {
                   <code>{h}</code>
                 </span>
               ))}
-            </p>
+            </Text>
           )}
           {dns.length > 0 && (
             <div className="diff stack">

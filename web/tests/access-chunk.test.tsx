@@ -55,7 +55,7 @@ it("contains a rejected Access chunk and leaves the dashboard usable", async () 
       within(dialog).getByRole("button", { name: "Close setup" }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("link", { name: "Settings" }));
     expect(
       await screen.findByRole("heading", { name: "Settings", level: 1 }),
     ).toBeDefined();

@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Pencil, Plus, Play, Pause, Server, Trash2 } from "lucide-react";
 import { Select } from "../yads/components/Select";
 import {
@@ -7,7 +7,16 @@ import {
   type TunnelProfiles,
   type ProfileUpdate,
 } from "./api";
-import { Button, Form, StatusBadge, TextField, field } from "./ui";
+import {
+  Button,
+  Field,
+  Form,
+  Heading,
+  Icon,
+  StatusBadge,
+  TextField,
+  field,
+} from "./ui";
 
 export function ProfilePicker({
   profiles,
@@ -20,14 +29,9 @@ export function ProfilePicker({
   onSelect: (id: string) => void;
   disabled: boolean;
 }) {
-  const labelId = useId();
   return (
-    <div className="profile-picker stack tight-stack">
-      <span id={labelId} className="subtle small">
-        Tunnel profile
-      </span>
+    <Field label="Tunnel profile" className="profile-picker">
       <Select
-        aria-labelledby={labelId}
         value={selected}
         disabled={disabled}
         onValueChange={(id) => {
@@ -41,7 +45,7 @@ export function ProfilePicker({
           </Select.Item>
         ))}
       </Select>
-    </div>
+    </Field>
   );
 }
 
@@ -99,11 +103,15 @@ export function Profiles({
   return (
     <section className="panel" aria-labelledby="tunnel-profiles">
       <div className="bar panel-head">
-        <h2 id="tunnel-profiles" className="line">
-          <Server size={16} /> Tunnels
-        </h2>
+        <Heading level={2} id="tunnel-profiles" className="line">
+          <Icon icon={Server} /> Tunnels
+        </Heading>
         {catalogue.enabled && (
-          <Button startIcon={Plus} onClick={() => edit()}>
+          <Button
+            appearance="secondary"
+            startIcon={Plus}
+            onClick={() => edit()}
+          >
             Add tunnel profile
           </Button>
         )}
@@ -131,7 +139,7 @@ export function Profiles({
           <article key={p.id} className="profile-row stack tight-stack">
             <div className="bar">
               <div className="line">
-                <h3>{p.label}</h3>
+                <Heading level={3}>{p.label}</Heading>
                 <StatusBadge tone={p.active ? "good" : "off"}>
                   {p.active ? "Active" : "Inactive"}
                 </StatusBadge>

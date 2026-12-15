@@ -58,7 +58,11 @@ describe("reported cloudflared versions", () => {
     );
     expect(screen.getByText("cloudflared update available")).toBeTruthy();
     expect(
-      screen.getByRole("link", { name: latest.version }).getAttribute("href"),
+      screen
+        .getByRole("link", {
+          name: new RegExp(latest.version.replaceAll(".", "\\.")),
+        })
+        .getAttribute("href"),
     ).toBe(latest.url);
   });
   it("does not warn when release data is absent or the version is unknown", () => {
