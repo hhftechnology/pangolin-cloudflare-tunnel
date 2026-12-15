@@ -100,6 +100,12 @@ type Engine struct {
 	// managedPending preserves exact whole-host ownership when the live write
 	// succeeded but the state save failed. Nil means the store is current.
 	managedPending *[]string
+	// Back-off for automatic syncs that keep failing on the same input,
+	// guarded by syncMu: retryFP is the router fingerprint that last
+	// failed, and it is not tried again by a change poll before retryAt.
+	retryFP    string
+	retryAt    time.Time
+	retryDelay time.Duration
 }
 
 // New returns an engine. It does nothing until Run is called.
@@ -247,7 +253,10 @@ func (e *Engine) poll(ctx context.Context, trigger string, force bool) (synced, 
 	if accessErr == nil {
 		accessErr = e.checkAccessBindings(st)
 	}
-	readOnly := st.Paused || (!changed && !force)
+	// A sync that failed on this same input waits out its back-off before
+	// a change poll tries it again; a new router list is tried at once.
+	backingOff := !force && fp == e.retryFP && now.Before(e.retryAt)
+	readOnly := st.Paused || (!changed && !force) || backingOff
 	if accessErr == nil && readOnly && accessDue && len(st.Access) > 0 {
 		accessErr = e.refreshAccessObservation(ctx, st)
 		setAccessObservation(hosts, st, accessErr == nil, accessIssue(accessErr))
@@ -265,7 +274,33 @@ func (e *Engine) poll(ctx context.Context, trigger string, force bool) (synced, 
 		return false, false
 	}
 	run, err := e.sync(ctx, trigger, routers)
+	e.backOff(fp, run.Result)
 	return err == nil, run.Result == "held"
+}
+
+// maxRetryDelay caps the back-off when no resync interval is set.
+const maxRetryDelay = 5 * time.Minute
+
+// backOff spaces out retries of a sync that failed: the first retry comes
+// after one poll interval, and each further failure on the same input
+// doubles the gap, up to the resync interval. Any other outcome resets it.
+func (e *Engine) backOff(fp, result string) {
+	if result != "failed" && result != "partial" {
+		e.retryFP, e.retryAt, e.retryDelay = "", time.Time{}, 0
+		return
+	}
+	limit := e.cfg.ResyncInterval
+	if limit <= 0 {
+		limit = maxRetryDelay
+	}
+	switch {
+	case fp != e.retryFP || e.retryDelay == 0:
+		e.retryDelay = e.cfg.PollInterval
+	default:
+		e.retryDelay *= 2
+	}
+	e.retryDelay = min(max(e.retryDelay, time.Second), limit)
+	e.retryFP, e.retryAt = fp, e.now().Add(e.retryDelay)
 }
 
 // fingerprint includes unreadable router identities: removing one must

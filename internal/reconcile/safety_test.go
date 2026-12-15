@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/cloudflare"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/store"
@@ -216,6 +217,8 @@ func TestUnreadableZoneIsRetried(t *testing.T) {
 		t.Fatal("records written for an unreadable zone")
 	}
 	delete(cf.failRead, "dns:zone1")
+	next := time.Now().Add(cfg.PollInterval) // the next poll comes one interval later
+	e.now = func() time.Time { return next }
 	if !e.Poll(ctx, TriggerChange, false) {
 		t.Fatal("the next poll did not try again")
 	}

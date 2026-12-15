@@ -57,6 +57,17 @@ func TestDeactivateDoesNotHoldTheDirectoryWhileTheEngineStops(t *testing.T) {
 		}
 		result <- err
 	}()
+	// Wait until the deactivate has marked the profile and is waiting for
+	// the engine.
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if p, _ := d.registry.Get(id); !p.Active {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(stopped)
+			t.Fatal("profile still active while it stops")
+		}
+	}
 	answered := make(chan struct{})
 	go func() {
 		d.List()
@@ -69,9 +80,6 @@ func TestDeactivateDoesNotHoldTheDirectoryWhileTheEngineStops(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		close(stopped)
 		t.Fatal("the profile list waited for the stopping engine")
-	}
-	if p, _ := d.registry.Get(id); p.Active {
-		t.Error("profile still active while it stops")
 	}
 	// A new activation must not start a second worker on the same engine.
 	if _, err := d.SetActive(t.Context(), id, true); err == nil || !strings.Contains(err.Error(), "stopping") {
