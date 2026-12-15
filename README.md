@@ -83,7 +83,7 @@ docker compose up -d --no-deps traefik-cloudflare-tunnel
 
 Confirm the new version, dashboard health and expected tunnel routes. The manager image and the `cloudflared` connector image are separate. This upgrade does not replace or restart the connector.
 
-Maintainers: a stable `vX.Y.Z` tag push creates a GitHub release only after CI publishes the versioned image and verifies the matching digest and both Linux architectures. Existing release notes are left untouched. Use repository tag protection to limit who can create release tags if your process requires it.
+Maintainers: merging a pull request from `dev` into `main` tags the next version and runs CI on that tag. The minor number goes up by one unless the pull request has a `release:major` or `release:patch` label, and the Release workflow can also be run by hand on `main`. A stable `vX.Y.Z` tag, made this way or pushed by hand, creates a GitHub release with notes generated from the merged pull requests only after CI publishes the versioned image and verifies the matching digest and both Linux architectures. Existing release notes are left untouched. Use repository tag protection to limit who can create release tags if your process requires it.
 
 ### Services
 
