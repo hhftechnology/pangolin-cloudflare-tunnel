@@ -20,6 +20,7 @@ import {
   Button,
   Heading,
   LoadingPanel,
+  Skeleton,
   StatusBadge,
   Text,
   when,
@@ -40,6 +41,53 @@ function TrafficStatus({ node }: { node: TrafficNode }) {
 
 function hasData(node: TrafficNode) {
   return ["ok", "no-traffic", "stale"].includes(node.state);
+}
+
+function ChartSkeleton() {
+  return (
+    <div className="stack">
+      <Skeleton className="traffic-chart-placeholder w-full" />
+      <Skeleton.Text appearance="subtle" className="max-w-40" />
+    </div>
+  );
+}
+
+function TrafficSkeleton() {
+  return (
+    <LoadingPanel label="Loading traffic…">
+      <div className="traffic-columns">
+        <div className="panel traffic-scope p-4">
+          <Skeleton.Text size="lg" className="max-w-36" />
+          {[0, 1, 2].map((n) => (
+            <div key={n} className="py-2">
+              <Skeleton.Text className="max-w-48" />
+              <Skeleton.Text
+                size="sm"
+                appearance="subtle"
+                className="max-w-28"
+              />
+            </div>
+          ))}
+        </div>
+        <div className="panel traffic-detail">
+          <Skeleton.Text size="lg" className="max-w-44" />
+          <div className="traffic-totals">
+            {[0, 1, 2, 3].map((n) => (
+              <div key={n}>
+                <Skeleton.Text size="sm" className="max-w-24" />
+                <Skeleton.Text
+                  size="lg"
+                  appearance="subtle"
+                  className="max-w-20"
+                />
+              </div>
+            ))}
+          </div>
+          <ChartSkeleton />
+        </div>
+      </div>
+    </LoadingPanel>
+  );
 }
 
 export function Traffic({
@@ -200,7 +248,7 @@ export function Traffic({
           }
         />
       )}
-      {!nodes && !tree.failed && <LoadingPanel label="Loading traffic…" />}
+      {!nodes && !tree.failed && <TrafficSkeleton />}
       {nodes && (
         <div className="traffic-columns">
           <section
@@ -283,7 +331,9 @@ export function Traffic({
                     </Text>
                   )}
                   {!series.value && !series.failed && (
-                    <LoadingPanel label="Loading intervals…" />
+                    <LoadingPanel label="Loading intervals…">
+                      <ChartSkeleton />
+                    </LoadingPanel>
                   )}
                   {series.value && (
                     <TrafficChart

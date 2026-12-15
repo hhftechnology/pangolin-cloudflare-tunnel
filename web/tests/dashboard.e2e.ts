@@ -248,9 +248,9 @@ test("pauses syncing, previews the pending change, then applies it on resume", a
 
   await open(page, "Activity");
   await page.getByRole("button", { name: "Preview changes" }).click();
-  const dialog = page.getByRole("region", { name: "Pending changes" });
+  const dialog = page.getByRole("complementary", { name: "Pending changes" });
   await expect(dialog.getByText(host).first()).toBeVisible();
-  await dialog.getByRole("button", { name: "Close preview" }).click();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
   await expect(dialog).toBeHidden();
 
   await page.getByRole("button", { name: "Resume", exact: true }).click();
@@ -476,7 +476,7 @@ test("scopes services and previews to the selected tunnel and requires explicit 
   await expect(
     page.getByRole("heading", { name: "Pending changes" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Close preview" }).click();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
 
   await open(page, "Settings");
   const profileCard = page.getByRole("article").filter({
@@ -776,7 +776,7 @@ test("sign-in, loading, empty and recoverable page errors follow the dashboard s
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   try {
     await expect(
-      page.getByRole("status").filter({ hasText: "Loading…" }),
+      page.getByRole("status").filter({ hasText: "Loading dashboard…" }),
     ).toHaveCount(1);
     await capture("mobile-loading");
   } finally {
@@ -798,4 +798,104 @@ test("sign-in, loading, empty and recoverable page errors follow the dashboard s
   await expect(
     page.getByText("Router service is restarting."),
   ).not.toBeVisible();
+});
+
+test("page motion keeps content visible and the native Activity panel pushes and stacks", async ({
+  page,
+}, testInfo) => {
+  await signIn(page);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const nav = page.locator("nav[data-wide-nav]");
+  const activity = nav.getByRole("link", { name: "Activity" });
+  await activity.click();
+  const route = page.locator("main > .route-enter").filter({
+    has: page.getByRole("heading", { name: "Sync history" }),
+  });
+  await expect(route).toHaveCSS("animation-name", "route-enter");
+  expect(
+    await route.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const root = getComputedStyle(document.documentElement);
+      const duration = root
+        .getPropertyValue("--transition-duration-fast")
+        .trim();
+      const milliseconds = (value: string) =>
+        parseFloat(value) * (value.endsWith("ms") ? 1 : 1000);
+      return [
+        milliseconds(style.animationDuration) === milliseconds(duration),
+        style.opacity,
+      ];
+    }),
+  ).toEqual([true, "1"]);
+  const trigger = page.getByRole("button", { name: "Preview changes" });
+  let release = () => {};
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/plan", async (route) => {
+    await delayed;
+    await route.fulfill({ json: { dns: [], ingressChanged: false } });
+  });
+  const panel = page.getByRole("complementary", { name: "Pending changes" });
+  const width = await page.getByRole("main").evaluate((el) => el.clientWidth);
+  try {
+    await trigger.click();
+    const loading = panel
+      .getByRole("status")
+      .filter({ hasText: "Checking pending changes…" });
+    await expect(loading).toHaveCount(1);
+    await expect(
+      panel.locator('[aria-busy="true"] .animate-skeleton-pulse').first(),
+    ).toBeVisible();
+    await expect
+      .poll(() => page.getByRole("main").evaluate((el) => el.clientWidth))
+      .toBeLessThan(width);
+    await expect(panel).toBeFocused();
+    if (process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI)
+      await page.screenshot({
+        path: testInfo.outputPath("desktop-panel-loading.png"),
+      });
+  } finally {
+    release();
+  }
+  await expect(
+    panel.getByRole("status").filter({ hasText: "Checking pending changes…" }),
+  ).toHaveCount(0);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect(await page.getByRole("main").evaluate((el) => el.clientWidth)).toBe(
+    width,
+  );
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await nav.getByRole("link", { name: "Settings" }).click();
+  await expect(page.locator("main > .route-enter:visible")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  await page.goBack();
+  await expect(trigger).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await trigger.click();
+  await expect(panel).toBeVisible();
+  const [mainBounds, panelBounds] = await Promise.all([
+    page.getByRole("main").boundingBox(),
+    panel.boundingBox(),
+  ]);
+  expect(panelBounds!.y).toBeGreaterThanOrEqual(
+    mainBounds!.y + mainBounds!.height,
+  );
+  expect(panelBounds!.width).toBeGreaterThan(330);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  if (process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI)
+    await page.screenshot({
+      path: testInfo.outputPath("mobile-panel-open.png"),
+    });
 });

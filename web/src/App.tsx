@@ -1,4 +1,5 @@
 import {
+  Activity as KeepMounted,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -38,6 +39,7 @@ import {
   StatusBadge,
   Heading,
   LoadingPanel,
+  PageSkeleton,
   Text,
 } from "./ui";
 import { AlertDialog } from "../yads/components/AlertDialog";
@@ -52,7 +54,7 @@ import { focusRing } from "../yads/lib/focus";
 import { Overview, ProjectLinks } from "./Overview";
 import { Services } from "./Services";
 import { Traffic } from "./Traffic";
-import { Activity } from "./Activity";
+import { Activity, useActivityPreview } from "./Activity";
 import { Settings } from "./Settings";
 import { ManagerUpdate, useUpdates } from "./UpdateNotice";
 import { ProfilePicker, Profiles } from "./Profiles";
@@ -303,6 +305,7 @@ function Dashboard({
   const updates = useUpdates(api);
   const [page, setPage] = useState<Page>(initialPage);
   const isTraffic = page === "Traffic";
+  const preview = useActivityPreview(api, page === "Activity");
   const content = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (content.current) content.current.scrollTop = 0;
@@ -612,48 +615,61 @@ function Dashboard({
                 {error}
               </Banner>
             )}
-            {page === "Settings" && profiles && (
-              <Profiles
-                catalogue={profiles}
-                api={managementApi}
-                refresh={reloadProfiles}
-                show={showScoped}
-              />
-            )}
-            {profileId &&
-              !canWrite &&
-              !isTraffic &&
-              page !== "Settings" &&
-              (page !== "Dashboard" || !ui) &&
-              !error && (
-                <Text color="subtle">
-                  This profile is inactive. Preview changes in Activity, then
-                  activate it in Settings.
-                </Text>
-              )}
-            {!profileId &&
-              profiles &&
-              !isTraffic &&
-              page !== "Settings" &&
-              !error && (
-                <Banner
-                  type="info"
-                  title="No tunnel profiles"
-                  action={<Link href="#Settings">Open tunnel settings</Link>}
-                >
-                  Add a tunnel profile before managing hostnames.
-                </Banner>
-              )}
-            {isTraffic ? (
-              <Traffic api={managementApi} showError={!error} />
-            ) : ui ? (
-              <Page page={page} ui={ui} />
-            ) : (
-              !error && (!profiles || !!profileId) && <LoadingPanel />
+            <KeepMounted mode={isTraffic ? "visible" : "hidden"}>
+              <div
+                className={
+                  isTraffic
+                    ? "route-enter motion-reduce:animate-none"
+                    : undefined
+                }
+              >
+                <Traffic api={managementApi} showError={!error} />
+              </div>
+            </KeepMounted>
+            {!isTraffic && (
+              <div
+                key={page}
+                className="stack route-enter motion-reduce:animate-none"
+              >
+                {page === "Settings" && profiles && (
+                  <Profiles
+                    catalogue={profiles}
+                    api={managementApi}
+                    refresh={reloadProfiles}
+                    show={showScoped}
+                  />
+                )}
+                {profileId &&
+                  !canWrite &&
+                  page !== "Settings" &&
+                  (page !== "Dashboard" || !ui) &&
+                  !error && (
+                    <Text color="subtle">
+                      This profile is inactive. Preview changes in Activity,
+                      then activate it in Settings.
+                    </Text>
+                  )}
+                {!profileId && profiles && page !== "Settings" && !error && (
+                  <Banner
+                    type="info"
+                    title="No tunnel profiles"
+                    action={<Link href="#Settings">Open tunnel settings</Link>}
+                  >
+                    Add a tunnel profile before managing hostnames.
+                  </Banner>
+                )}
+                {ui ? (
+                  <Page page={page} ui={ui} previewTrigger={preview.trigger} />
+                ) : (
+                  !error &&
+                  (!profiles || !!profileId) && <PageSkeleton page={page} />
+                )}
+              </div>
             )}
             <ManagerUpdate release={updates?.manager} />
           </AppShell.Content>
         </AppShell.Page>
+        {preview.panel}
         <MobileNav aria-label="Dashboard" logo={logo}>
           {navItems(false)}
           <SideNav.Section header="Project">{project}</SideNav.Section>
@@ -700,12 +716,20 @@ function Dashboard({
   );
 }
 
-function Page({ page, ui }: { page: Page; ui: Ui }) {
+function Page({
+  page,
+  ui,
+  previewTrigger,
+}: {
+  page: Page;
+  ui: Ui;
+  previewTrigger: ReactNode;
+}) {
   switch (page) {
     case "Services":
       return <Services ui={ui} />;
     case "Activity":
-      return <Activity ui={ui} />;
+      return <Activity ui={ui} previewTrigger={previewTrigger} />;
     case "Settings":
       return <Settings ui={ui} />;
     default:

@@ -26,6 +26,7 @@ import { Heading } from "../yads/components/Text";
 import { Skeleton } from "../yads/components/Skeleton";
 import { Badge } from "../yads/components/Badge";
 import { errorText } from "./api";
+import type { Page } from "./App";
 
 export {
   Button,
@@ -90,14 +91,64 @@ export function TextField({
   );
 }
 
-export function LoadingPanel({ label = "Loading…" }: { label?: string }) {
+export function LoadingPanel({
+  label = "Loading…",
+  children,
+}: {
+  label?: string;
+  children?: ReactNode;
+}) {
   return (
-    <div className="panel summary stack" role="status">
-      <span className="sr-only">{label}</span>
-      <Skeleton className="h-5 w-40 max-w-full" />
-      <Skeleton className="h-10 w-72 max-w-full" />
-      <Skeleton className="h-10 w-72 max-w-full" />
+    <div>
+      <span role="status" className="sr-only">
+        {label}
+      </span>
+      <div aria-busy="true" aria-hidden="true">
+        {children ?? (
+          <div className="panel summary">
+            <Skeleton.Text size="lg" className="max-w-40" />
+            <Skeleton.Text appearance="subtle" className="max-w-72" />
+            <Skeleton.Text appearance="subtle" className="max-w-56" />
+          </div>
+        )}
+      </div>
     </div>
+  );
+}
+
+export function PageSkeleton({ page }: { page: Exclude<Page, "Traffic"> }) {
+  return (
+    <LoadingPanel label={"Loading " + page.toLowerCase() + "…"}>
+      <div className="stack">
+        <div>
+          <Skeleton.Text size="xl" className="max-w-48" />
+          <Skeleton.Text appearance="subtle" className="max-w-96" />
+        </div>
+        {page === "Dashboard" ? (
+          <div className="metrics">
+            {[0, 1, 2].map((n) => (
+              <div className="panel metric" key={n}>
+                <Skeleton.Text size="sm" className="max-w-28" />
+                <Skeleton.Text size="xl" className="max-w-44" />
+                <Skeleton.Text appearance="subtle" className="max-w-36" />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="panel">
+            {[0, 1, 2].map((n) => (
+              <div className="row bar" key={n}>
+                <div className="w-44 max-w-full">
+                  <Skeleton.Text className="max-w-36" />
+                  <Skeleton.Text size="sm" appearance="subtle" />
+                </div>
+                <Skeleton className="h-6 w-20 max-w-full" />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </LoadingPanel>
   );
 }
 
