@@ -1,6 +1,14 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## Unreleased
+
+### Added
+
+- Merging a pull request from `dev` into `main` releases the next version: the minor number goes up by one unless the pull request has a `release:major` or `release:patch` label. The GitHub release lists the merged pull requests.
+
+## 2.1.0
+
+The Go rewrite. It was planned as 2.0.0, but that tag was already taken by the December 2025 release.
 
 ### Added
 
