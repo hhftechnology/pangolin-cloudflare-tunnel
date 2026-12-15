@@ -17,7 +17,27 @@ export type Session = {
   version: string;
 };
 
+export type OriginOptions = {
+  httpHostHeader?: string;
+  disableChunkedEncoding?: boolean;
+  originServerName?: string;
+  caPool?: string;
+  tlsTimeout?: number;
+  noTLSVerify?: boolean;
+  matchSNItoHost?: boolean;
+  http2Origin?: boolean;
+  connectTimeout?: number;
+  keepAliveTimeout?: number;
+  keepAliveConnections?: number;
+  tcpKeepAlive?: number;
+  proxyType?: "" | "socks";
+  noHappyEyeballs?: boolean;
+};
+
+export type HostnameDefaults = { originOptions?: OriginOptions };
+
 export type HostOverride = {
+  originOptions?: OriginOptions;
   disabled?: boolean;
   noTLSVerify?: boolean | null;
   http2Origin?: boolean;
@@ -47,6 +67,9 @@ export type Host = {
   source: "traefik" | "pangolin" | "manual";
   routers?: string[];
   ruleId?: string;
+  path?: string;
+  originOptions?: OriginOptions;
+  originDefaults?: OriginOptions;
   service: string;
   zone?: string;
   zoneId?: string;
@@ -63,6 +86,9 @@ export type Host = {
   accessVerified?: boolean;
   accessIssue?: string;
   accessPolicyId?: string;
+  accessSourceBound?: boolean;
+  accessAutomatic?: boolean;
+  accessRetirement?: "unpublish" | "make-public";
   override?: HostOverride;
   dns?: DNSState;
 };
@@ -100,6 +126,8 @@ export type EngineStatus = {
 
 export type Rule = {
   id: string;
+  path?: string;
+  originOptions?: OriginOptions;
   hostname: string;
   service: string;
   noTLSVerify?: boolean;
@@ -109,7 +137,7 @@ export type Rule = {
 };
 
 export type Operation = {
-  kind: "ingress" | "dns";
+  kind: "ingress" | "dns" | "access" | "state";
   action: string;
   target: string;
   detail?: string;
@@ -220,15 +248,41 @@ export type Plan = {
 };
 
 export type AccessPolicy = { id: string; name: string };
+export type AccessControlMode = "exclude" | "unpublished" | "public";
+export type AccessControls = {
+  defaultPolicyId?: string;
+  hostModes: Record<string, AccessControlMode>;
+};
+export type AccessAction =
+  "protect" | "bulk-protect" | "unpublish" | "make-public";
+export type AccessChangeInput = {
+  action: AccessAction;
+  hostname?: string;
+  hostnames?: string[];
+  policyId?: string;
+};
+export type AccessChangeReview = {
+  id?: string;
+  action: AccessAction;
+  entries: { hostname: string; policy?: string; issue?: string }[];
+  expires?: string;
+};
+export type AccessChangeResult = {
+  entries: { hostname: string; status: "success" | "failed"; issue?: string }[];
+};
+
 export type AccessPreview = {
   id: string;
   hostname: string;
   service: string;
   policy: string;
   expires: string;
+  tunedOrigin?: boolean;
 };
 
 export type RuleInput = {
+  path?: string;
+  originOptions?: OriginOptions;
   hostname: string;
   service: string;
   noTLSVerify: boolean;
@@ -372,11 +426,34 @@ export function client(
     sync: () => request<Run>("POST", "/sync", {}),
     accessPolicies: (signal?: AbortSignal) =>
       request<AccessPolicy[]>("GET", "/access/policies", undefined, signal),
+    accessControls: (signal?: AbortSignal) =>
+      request<AccessControls>("GET", "/access/controls", undefined, signal),
+    setAccessDefault: (policyId: string) =>
+      request<AccessControls>("PUT", "/access/default", { policyId }),
+    setAccessExclusion: (hostname: string, excluded: boolean) =>
+      request<AccessControls>("PUT", "/access/exclusion", {
+        hostname,
+        excluded,
+      }),
+    previewAccessChange: (input: AccessChangeInput, signal?: AbortSignal) =>
+      request<AccessChangeReview>(
+        "POST",
+        "/access/change-preview",
+        input,
+        signal,
+      ),
+    applyAccessChange: (reviewId: string, confirmHostname?: string) =>
+      request<AccessChangeResult>("POST", "/access/change-apply", {
+        reviewId,
+        confirm: true,
+        confirmHostname,
+      }),
     previewAccess: (
       hostname: string,
       service: string,
       policyId: string,
       signal?: AbortSignal,
+      originOptions?: OriginOptions,
     ) =>
       request<AccessPreview>(
         "POST",
@@ -385,6 +462,7 @@ export function client(
           hostname,
           service,
           policyId,
+          ...(originOptions && { originOptions }),
         },
         signal,
       ),
@@ -393,6 +471,10 @@ export function client(
         reviewId,
         confirm: true,
       }),
+    hostnameDefaults: (signal?: AbortSignal) =>
+      request<HostnameDefaults>("GET", "/hostname-defaults", undefined, signal),
+    setHostnameDefaults: (originOptions?: OriginOptions) =>
+      request<HostnameDefaults>("PUT", "/hostname-defaults", { originOptions }),
     pause: (paused: boolean) =>
       request<{ paused: boolean }>("PUT", "/pause", { paused }),
     setHost: (name: string, o: HostOverride) =>

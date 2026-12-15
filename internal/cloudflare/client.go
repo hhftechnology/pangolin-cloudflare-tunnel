@@ -327,9 +327,20 @@ func (o *OriginRequest) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &f); err != nil {
 		return err
 	}
-	extra, err := unknownFields(b, "httpHostHeader", "originServerName", "noTLSVerify", "http2Origin", "matchSNItoHost", "access")
+	// Keep explicit empty Host/SNI values and false matchSNIToHost when the
+	// connector's global settings would otherwise supply a nonempty value.
+	extra, err := unknownFields(b, "noTLSVerify", "http2Origin", "access")
 	if err != nil {
 		return err
+	}
+	if f.HTTPHostHeader != "" {
+		delete(extra, "httpHostHeader")
+	}
+	if f.OriginServerName != "" {
+		delete(extra, "originServerName")
+	}
+	if f.MatchSNIToHost {
+		delete(extra, "matchSNItoHost")
 	}
 	*o = OriginRequest(f)
 	o.extra = extra

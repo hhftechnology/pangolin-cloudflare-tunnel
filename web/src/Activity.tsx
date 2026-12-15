@@ -164,6 +164,19 @@ const operationLabel: Record<Operation["result"], string> = {
   planned: "Planned",
 };
 
+const operationKind: Record<Operation["kind"], string> = {
+  access: "Cloudflare Access",
+  dns: "DNS",
+  ingress: "Ingress",
+  state: "State",
+};
+const accessAction: Record<string, string> = {
+  protect: "protect hostname",
+  "bulk-protect": "protect hostname in bulk",
+  unpublish: "unpublish and remove Access",
+  "make-public": "make public",
+};
+
 function RunCard({ run }: { run: Run }) {
   const ops = run.operations ?? [];
   const failed = ops.filter((o) => o.result === "failed").length;
@@ -203,8 +216,12 @@ function RunCard({ run }: { run: Run }) {
               <li key={i} className="row op">
                 <code>{op.target}</code>
                 <span className="subtle">
-                  {op.kind === "dns" ? "DNS " : "Ingress "}
-                  {op.action === "read" ? "could not be read" : op.action}
+                  {operationKind[op.kind] ?? op.kind}{" "}
+                  {op.action === "read"
+                    ? "could not be read"
+                    : op.kind === "access"
+                      ? (accessAction[op.action] ?? op.action)
+                      : op.action}
                   {op.detail && ": " + op.detail}
                 </span>
                 <div className="stack tight-stack">

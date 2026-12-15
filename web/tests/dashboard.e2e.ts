@@ -179,13 +179,18 @@ test("adds and removes a hostname by hand", async ({ page }) => {
   await open(page, "Services");
   await page.getByRole("button", { name: "Add hostname" }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Hostname").fill("nas.example.net");
+  await dialog.getByRole("combobox", { name: "Domain" }).click();
+  await expect(page.getByRole("option", { name: "example.com" })).toBeVisible();
+  await expect(page.getByRole("option", { name: "example.org" })).toBeVisible();
+  await expect(page.getByRole("option", { name: "example.net" })).toHaveCount(
+    0,
+  );
+  await page.getByRole("option", { name: "example.com" }).click();
+  await dialog.getByLabel("Subdomain (optional)").fill("nas");
+  await expect(dialog.getByTestId("hostname-preview")).toHaveText(
+    "nas.example.com",
+  );
   await dialog.getByLabel("Service URL").fill("http://192.168.1.10:5000");
-  await dialog.getByRole("button", { name: "Add hostname" }).click();
-  await expect(
-    dialog.getByText("No configured Cloudflare zone covers this hostname."),
-  ).toBeVisible();
-  await dialog.getByLabel("Hostname").fill("nas.example.com");
   await dialog.getByRole("button", { name: "Add hostname" }).click();
   await expect(dialog).toBeHidden();
   await expect(hostRow(page, "nas.example.com")).toContainText("Added here");
@@ -432,6 +437,14 @@ test("scopes services and previews to the selected tunnel and requires explicit 
         id === profile.id ? "second.example.net" : "original.example.org",
     }));
     return route.fulfill({ json: fixture });
+  });
+  await page.route("**/api/hostname-defaults", (route) => {
+    const id = scope(route);
+    expect(["default", profile.id]).toContain(id);
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({
+      json: id === profile.id ? { originOptions: { connectTimeout: 19 } } : {},
+    });
   });
   await page.route("**/api/plan", (route) => {
     expect(scope(route)).toBe(profile.id);
@@ -898,4 +911,123 @@ test("page motion keeps content visible and the native Activity panel pushes and
     await page.screenshot({
       path: testInfo.outputPath("mobile-panel-open.png"),
     });
+});
+
+test("edits hostname options on a narrow viewport and applies profile defaults to new routes", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await signIn(page);
+  await open(page, "Settings");
+  const defaults = page.getByRole("region", {
+    name: "Default hostname options",
+  });
+  await defaults
+    .getByRole("button", { name: "Edit hostname defaults" })
+    .click();
+  await defaults.getByRole("button", { name: /^Connection\b/ }).click();
+  await defaults.getByLabel("Connect Timeout", { exact: true }).fill("31");
+  await defaults.getByRole("button", { name: /^TLS\b/ }).click();
+  await defaults.getByRole("switch", { name: "Use HTTP/2 to origin" }).click();
+  await defaults
+    .getByRole("button", { name: "Save hostname defaults" })
+    .click();
+  await expect(defaults.getByText("Customized for this profile")).toBeVisible();
+
+  try {
+    await open(page, "Services");
+    await page
+      .getByRole("button", { name: "Add hostname", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Add a hostname" });
+    const id = "origin-" + randomUUID().slice(0, 8);
+    const hostname = id + ".example.com";
+    await dialog.getByLabel("Subdomain (optional)", { exact: true }).fill(id);
+    await expect(dialog.getByTestId("hostname-preview")).toHaveText(hostname);
+    await dialog.getByLabel("Path (optional)", { exact: true }).fill("^/blog");
+    await dialog
+      .getByLabel("Service URL", { exact: true })
+      .fill("https://app:8443");
+    await dialog.getByRole("button", { name: /^TLS\b/ }).click();
+    await dialog
+      .getByLabel("Origin Server Name", { exact: true })
+      .fill("app.example.com");
+    await dialog
+      .getByLabel("CA Pool", { exact: true })
+      .fill("/etc/cloudflared/ca.pem");
+    await dialog.getByLabel("TLS Timeout", { exact: true }).fill("12");
+    const http2 = dialog.getByRole("switch", { name: "Use HTTP/2 to origin" });
+    await expect(http2).toBeChecked();
+    await http2.click();
+    await expect(http2).not.toBeChecked();
+    await dialog.getByRole("button", { name: /^Access\b/ }).click();
+    await expect(
+      dialog.getByText(
+        "Cloudflare Access setup is not enabled for this tunnel profile.",
+      ),
+    ).toBeVisible();
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    if (process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI) {
+      await dialog
+        .getByRole("button", { name: /^TLS\b/ })
+        .scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: testInfo.outputPath("hostname-options-mobile.png"),
+        animations: "disabled",
+      });
+    }
+    await dialog.getByRole("button", { name: "Add hostname" }).click();
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(async () =>
+        (await ingress()).find((route) => route.hostname === hostname),
+      )
+      .toMatchObject({
+        path: "^/blog",
+        service: "https://app:8443",
+        originRequest: {
+          originServerName: "app.example.com",
+          caPool: "/etc/cloudflared/ca.pem",
+          tlsTimeout: 12,
+          http2Origin: false,
+          connectTimeout: 31,
+        },
+      });
+    await hostRow(page, hostname)
+      .getByRole("button", { name: "Edit " + hostname })
+      .click();
+    const edit = page.getByRole("dialog", { name: "Edit " + hostname });
+    await edit
+      .getByRole("button", { name: "Use saved hostname defaults" })
+      .click();
+    await expect(
+      edit.getByLabel("Path (optional)", { exact: true }),
+    ).toHaveValue("^/blog");
+    await edit.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(edit).toBeHidden();
+    await expect
+      .poll(
+        async () =>
+          (await ingress()).find((route) => route.hostname === hostname)
+            ?.originRequest ?? {},
+      )
+      .toEqual({ connectTimeout: 31, http2Origin: true });
+  } finally {
+    if (await page.getByRole("dialog").count())
+      await page.keyboard.press("Escape");
+    await open(page, "Settings");
+    await defaults
+      .getByRole("button", { name: "Edit hostname defaults" })
+      .click();
+    await defaults
+      .getByRole("button", { name: "Clear custom options" })
+      .click();
+    await defaults
+      .getByRole("button", { name: "Save hostname defaults" })
+      .click();
+    await expect(defaults.getByText("Using tunnel defaults")).toBeVisible();
+  }
 });

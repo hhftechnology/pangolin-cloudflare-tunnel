@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/cloudflare"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/config"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/reconcile"
 	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/store"
@@ -62,6 +63,7 @@ type Server struct {
 	auth            *auth
 	mux             *http.ServeMux
 	accessReviews   accessReviews
+	accessChanges   accessChangeReviews
 	profileMu       sync.Mutex
 	profileHandlers map[string]*Server
 }
@@ -99,8 +101,15 @@ func New(opt Options) *Server {
 	s.mux.Handle("DELETE /api/hosts/{hostname}", s.private(s.deleteHost))
 	s.mux.Handle("POST /api/rules", s.private(s.createRule))
 	s.mux.Handle("GET /api/access/policies", s.private(s.accessPolicies))
+	s.mux.Handle("GET /api/hostname-defaults", s.private(s.hostnameDefaults))
+	s.mux.Handle("PUT /api/hostname-defaults", s.private(s.setHostnameDefaults))
 	s.mux.Handle("POST /api/access/preview", s.private(s.accessPreview))
 	s.mux.Handle("POST /api/access/apply", s.private(s.accessApply))
+	s.mux.Handle("GET /api/access/controls", s.private(s.accessControls))
+	s.mux.Handle("PUT /api/access/default", s.private(s.accessDefault))
+	s.mux.Handle("PUT /api/access/exclusion", s.private(s.accessExclusion))
+	s.mux.Handle("POST /api/access/change-preview", s.private(s.accessChangePreview))
+	s.mux.Handle("POST /api/access/change-apply", s.private(s.accessChangeApply))
 	s.mux.Handle("PUT /api/rules/{id}", s.private(s.updateRule))
 	s.mux.Handle("DELETE /api/rules/{id}", s.private(s.deleteRule))
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -367,7 +376,18 @@ func (s *Server) putHost(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &o) {
 		return
 	}
+	if err := validOriginOptions(o.OriginOptions); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !o.OriginOptions.Empty() && !s.opt.Store.Persistent() {
+		writeError(w, http.StatusForbidden, "origin settings require persistent dashboard state")
+		return
+	}
 	if !s.update(w, func(st *store.State) error {
+		if reservedByAccess(st, host) {
+			return errAccessOwned
+		}
 		if o.Empty() {
 			delete(st.Overrides, host)
 		} else {
@@ -383,7 +403,13 @@ func (s *Server) putHost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteHost(w http.ResponseWriter, r *http.Request) {
 	host := config.NormalizeHost(r.PathValue("hostname"))
-	if !s.update(w, func(st *store.State) error { delete(st.Overrides, host); return nil }) {
+	if !s.update(w, func(st *store.State) error {
+		if reservedByAccess(st, host) {
+			return errAccessOwned
+		}
+		delete(st.Overrides, host)
+		return nil
+	}) {
 		return
 	}
 	s.opt.Engine.Trigger(reconcile.TriggerSettings)
@@ -391,11 +417,13 @@ func (s *Server) deleteHost(w http.ResponseWriter, r *http.Request) {
 }
 
 type ruleInput struct {
-	Hostname    string `json:"hostname"`
-	Service     string `json:"service"`
-	NoTLSVerify bool   `json:"noTLSVerify"`
-	HTTP2Origin bool   `json:"http2Origin"`
-	Disabled    bool   `json:"disabled"`
+	Hostname      string                   `json:"hostname"`
+	Service       string                   `json:"service"`
+	NoTLSVerify   bool                     `json:"noTLSVerify"`
+	HTTP2Origin   bool                     `json:"http2Origin"`
+	Disabled      bool                     `json:"disabled"`
+	Path          string                   `json:"path"`
+	OriginOptions cloudflare.OriginOptions `json:"originOptions,omitzero"`
 }
 
 var serviceSchemes = []string{"http", "https", "tcp", "ssh", "rdp", "smb"}
@@ -426,7 +454,16 @@ func (s *Server) checkRule(in *ruleInput) error {
 	if _, ok := s.opt.Config.ZoneFor(in.Hostname); !ok {
 		return errors.New("no configured Cloudflare zone covers this hostname")
 	}
-	return validService(in.Service)
+	if err := validService(in.Service); err != nil {
+		return err
+	}
+	if err := validateRoutePath(in.Hostname, in.Service, in.Path); err != nil {
+		return err
+	}
+	if (in.Path != "" || !in.OriginOptions.Empty()) && !s.opt.Store.Persistent() {
+		return errors.New("origin settings and path routes require persistent dashboard state")
+	}
+	return validOriginOptions(in.OriginOptions)
 }
 
 func (s *Server) createRule(w http.ResponseWriter, r *http.Request) {
@@ -439,7 +476,7 @@ func (s *Server) createRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule := store.Rule{ID: store.NewID(), Hostname: in.Hostname, Service: in.Service, NoTLSVerify: in.NoTLSVerify,
-		HTTP2Origin: in.HTTP2Origin, Disabled: in.Disabled, CreatedAt: s.opt.Now().UTC()}
+		HTTP2Origin: in.HTTP2Origin, Disabled: in.Disabled, CreatedAt: s.opt.Now().UTC(), Path: in.Path, OriginOptions: in.OriginOptions}
 	if !s.update(w, func(st *store.State) error {
 		if reservedByAccess(st, rule.Hostname) || slices.ContainsFunc(st.Rules, func(x store.Rule) bool { return x.Hostname == rule.Hostname }) {
 			return errConflict
@@ -457,8 +494,9 @@ func (s *Server) createRule(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	errConflict = errors.New("a rule for this hostname already exists")
-	errNotFound = errors.New("rule not found")
+	errConflict    = errors.New("a rule for this hostname already exists")
+	errAccessOwned = errors.New("the verified Cloudflare Access flow owns this hostname")
+	errNotFound    = errors.New("rule not found")
 )
 
 func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
@@ -481,6 +519,10 @@ func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
 			return errConflict
 		}
 		r := &st.Rules[i]
+		if reservedByAccess(st, r.Hostname) {
+			return errAccessOwned
+		}
+		r.Path, r.OriginOptions = in.Path, in.OriginOptions
 		r.Hostname, r.Service, r.NoTLSVerify, r.HTTP2Origin, r.Disabled = in.Hostname, in.Service, in.NoTLSVerify, in.HTTP2Origin, in.Disabled
 		out = *r
 		return nil
@@ -495,6 +537,9 @@ func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.update(w, func(st *store.State) error {
 		n := len(st.Rules)
+		if i := slices.IndexFunc(st.Rules, func(x store.Rule) bool { return x.ID == id }); i >= 0 && reservedByAccess(st, st.Rules[i].Hostname) {
+			return errAccessOwned
+		}
 		st.Rules = slices.DeleteFunc(st.Rules, func(x store.Rule) bool { return x.ID == id })
 		if len(st.Rules) == n {
 			return errNotFound
@@ -514,7 +559,7 @@ func (s *Server) update(w http.ResponseWriter, fn func(*store.State) error) bool
 		return true
 	case errors.Is(err, errNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, errConflict):
+	case errors.Is(err, errConflict), errors.Is(err, errAccessOwned):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		s.opt.Log.Error("could not save settings", "error", err)

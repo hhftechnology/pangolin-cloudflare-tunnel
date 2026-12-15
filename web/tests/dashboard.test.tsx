@@ -220,7 +220,7 @@ it("adds a hostname by hand and shows the server's validation error", async () =
     respond: (c) => {
       if (c.path === "/rules" && c.method === "POST" && attempts++ === 0)
         return Response.json(
-          { error: "nas.example.net is not in a configured zone." },
+          { error: "An external route already covers nas.example.com." },
           { status: 400 },
         );
     },
@@ -230,7 +230,7 @@ it("adds a hostname by hand and shows the server's validation error", async () =
     (await screen.findAllByRole("button", { name: "Add hostname" }))[0]!,
   );
   const dialog = await screen.findByRole("dialog");
-  await user.type(within(dialog).getByLabelText("Hostname"), "nas.example.net");
+  await user.type(within(dialog).getByLabelText("Subdomain (optional)"), "nas");
   await user.type(
     within(dialog).getByLabelText("Service URL"),
     "http://192.168.1.10:5000",
@@ -240,13 +240,13 @@ it("adds a hostname by hand and shows the server's validation error", async () =
   );
   expect(
     await within(dialog).findByText(
-      "nas.example.net is not in a configured zone.",
+      "An external route already covers nas.example.com.",
     ),
   ).toBeDefined();
-  await user.clear(within(dialog).getByLabelText("Hostname"));
+  await user.clear(within(dialog).getByLabelText("Subdomain (optional)"));
   await user.type(
-    within(dialog).getByLabelText("Hostname"),
-    "files.example.com",
+    within(dialog).getByLabelText("Subdomain (optional)"),
+    "files",
   );
   await user.click(
     within(dialog).getByRole("button", { name: "Add hostname" }),
@@ -625,7 +625,7 @@ it("does not send a blank hostname or target from the manual route form", async 
   const submit = form.getByRole("button", { name: "Add hostname" });
   await user.click(submit);
   expect(writes()).toEqual([]);
-  await user.type(form.getByLabelText("Hostname"), "example.com");
+  expect(form.getByTestId("hostname-preview").textContent).toBe("example.com");
   await user.click(submit);
   expect(writes()).toEqual([]);
   expect(
@@ -796,8 +796,8 @@ it.each(["apply", "preview"] as const)(
       screen.getAllByRole("button", { name: /^Add hostname$/ })[0]!,
     );
     const editor = await screen.findByRole("dialog");
-    const hostname = within(editor).getByLabelText("Hostname");
-    await user.type(hostname, "unsaved.example.com");
+    const hostname = within(editor).getByLabelText("Subdomain (optional)");
+    await user.type(hostname, "unsaved");
     await act(async () => {
       finish?.(
         Response.json(
@@ -811,7 +811,7 @@ it.each(["apply", "preview"] as const)(
       );
     });
     expect(screen.getByRole("dialog")).toBe(editor);
-    expect((hostname as HTMLInputElement).value).toBe("unsaved.example.com");
+    expect((hostname as HTMLInputElement).value).toBe("unsaved");
   },
 );
 
@@ -959,4 +959,164 @@ it("uses one preview warning and does not claim an unverified plan already match
   expect(screen.getAllByText("Preview has warnings")).toHaveLength(1);
   expect(screen.getAllByText("An existing path must be kept.")).toHaveLength(1);
   expect(screen.queryByText(/Cloudflare already matches/)).toBeNull();
+});
+
+it("keeps the Cloudflare hostname sections and options in the published application order", async () => {
+  history.replaceState(null, "", "/#Services");
+  const { writes } = setup();
+  const user = userEvent.setup();
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Add hostname" }))[0]!,
+  );
+  const dialog = within(await screen.findByRole("dialog"));
+  await user.type(dialog.getByLabelText("Subdomain (optional)"), "clinic");
+  expect(dialog.getByTestId("hostname-preview").textContent).toBe(
+    "clinic.example.com",
+  );
+
+  const path = dialog.getByLabelText("Path (optional)");
+  const service = dialog.getByLabelText("Service URL");
+  expect(
+    path.compareDocumentPosition(service) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await user.type(path, "^/blog");
+  await user.type(service, "https://app:8443");
+
+  const sections = ["HTTP", "TLS", "Connection", "Access"];
+  const buttons = dialog
+    .getAllByRole("button")
+    .filter((button) =>
+      sections.includes(button.getAttribute("data-origin-section") ?? ""),
+    );
+  expect(
+    buttons.map((button) => button.getAttribute("data-origin-section")),
+  ).toEqual(sections);
+  for (const button of buttons) await user.click(button);
+
+  const fields = [
+    dialog.getByLabelText("HTTP Host Header"),
+    dialog.getByRole("switch", { name: "Disable chunked encoding" }),
+    dialog.getByLabelText("Origin Server Name"),
+    dialog.getByLabelText("CA Pool"),
+    dialog.getByLabelText("TLS Timeout"),
+    dialog.getByRole("switch", {
+      name: "Disable TLS certificate verification",
+    }),
+    dialog.getByRole("switch", { name: "Match SNI to host" }),
+    dialog.getByRole("switch", { name: "Use HTTP/2 to origin" }),
+    dialog.getByLabelText("Connect Timeout"),
+    dialog.getByLabelText("Keep-Alive Timeout"),
+    dialog.getByLabelText("Keep-Alive Connections"),
+    dialog.getByLabelText("TCP Keep-Alive Interval"),
+    dialog.getByRole("combobox", { name: "Proxy Type" }),
+    dialog.getByRole("switch", { name: "Disable Happy Eyeballs" }),
+  ];
+  for (let i = 1; i < fields.length; i++) {
+    expect(
+      fields[i - 1]!.compareDocumentPosition(fields[i]!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  }
+  await user.type(
+    dialog.getByLabelText("HTTP Host Header"),
+    "clinic.example.com",
+  );
+  await user.type(dialog.getByLabelText("CA Pool"), "/etc/cloudflared/ca.pem");
+  await user.type(dialog.getByLabelText("TLS Timeout"), "20");
+  await user.click(
+    dialog.getByRole("switch", {
+      name: "Disable TLS certificate verification",
+    }),
+  );
+  expect(
+    dialog.getByText("The connector will not verify the origin certificate"),
+  ).toBeDefined();
+  await user.click(
+    dialog.getByRole("switch", {
+      name: "Disable TLS certificate verification",
+    }),
+  );
+  await user.type(dialog.getByLabelText("Keep-Alive Connections"), "0");
+  await user.click(dialog.getByRole("button", { name: "Add hostname" }));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]?.body).toEqual({
+    hostname: "clinic.example.com",
+    path: "^/blog",
+    service: "https://app:8443",
+    noTLSVerify: false,
+    http2Origin: false,
+    disabled: false,
+    originOptions: {
+      httpHostHeader: "clinic.example.com",
+      caPool: "/etc/cloudflared/ca.pem",
+      tlsTimeout: 20,
+      keepAliveConnections: 0,
+      noTLSVerify: false,
+    },
+  });
+}, 15000);
+
+it("saves hostname defaults as a profile-scoped setting without publishing", async () => {
+  history.replaceState(null, "", "/#Settings");
+  const { writes } = setup();
+  const user = userEvent.setup();
+  const defaults = within(
+    await screen.findByRole("region", { name: "Default hostname options" }),
+  );
+  await user.click(
+    await defaults.findByRole("button", { name: "Edit hostname defaults" }),
+  );
+  await user.click(defaults.getByRole("button", { name: /^Connection/ }));
+  await user.type(defaults.getByLabelText("Connect Timeout"), "45");
+  await user.click(
+    defaults.getByRole("button", { name: "Save hostname defaults" }),
+  );
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]).toMatchObject({
+    path: "/hostname-defaults",
+    method: "PUT",
+    body: { originOptions: { connectTimeout: 45 } },
+  });
+  expect(
+    await defaults.findByText("Customized for this profile"),
+  ).toBeDefined();
+});
+
+it("redirects a protected draft into Access review without issuing an ordinary publish", async () => {
+  history.replaceState(null, "", "/#Services");
+  const state = fixture();
+  state.settings.accessSetup = true;
+  const { writes } = setup({
+    state,
+    respond: (c) =>
+      c.path === "/access/policies"
+        ? Response.json([{ id: "policy1", name: "Approved members" }])
+        : undefined,
+  });
+  const user = userEvent.setup();
+  await user.click(
+    (
+      await screen.findAllByRole("button", {
+        name: /^Add hostname$/,
+      })
+    )[0]!,
+  );
+  const draft = within(await screen.findByRole("dialog"));
+  await user.type(draft.getByLabelText("Subdomain (optional)"), "clinic");
+  await user.type(draft.getByLabelText("Service URL"), "https://app:8443");
+  await user.click(draft.getByRole("button", { name: /^Access/ }));
+  await user.click(draft.getByRole("switch", { name: "Protect with Access" }));
+  await user.click(
+    draft.getByRole("button", { name: "Continue to Access review" }),
+  );
+  const review = within(
+    await screen.findByRole("dialog", { name: "Protect a new hostname" }),
+  );
+  expect(
+    ((await review.findByLabelText("New hostname")) as HTMLInputElement).value,
+  ).toBe("clinic.example.com");
+  expect(
+    (review.getByLabelText("HTTP(S) origin") as HTMLInputElement).value,
+  ).toBe("https://app:8443");
+  expect(writes()).toEqual([]);
 });

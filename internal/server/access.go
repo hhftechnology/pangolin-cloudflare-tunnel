@@ -95,9 +95,10 @@ func (s *Server) accessPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Hostname string `json:"hostname"`
-		Service  string `json:"service"`
-		PolicyID string `json:"policyId"`
+		Hostname      string                   `json:"hostname"`
+		Service       string                   `json:"service"`
+		PolicyID      string                   `json:"policyId"`
+		OriginOptions cloudflare.OriginOptions `json:"originOptions"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -109,13 +110,25 @@ func (s *Server) accessPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "choose a new exact hostname and an HTTP(S) origin")
 		return
 	}
+	if err := validOriginOptions(in.OriginOptions); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	var v store.AccessEnrollment
 	var p cloudflare.AllowPolicy
 	var err error
 	s.opt.Engine.Exclusive(func() {
-		v, p, err = e.PreviewAccess(ctx, in.Hostname, in.Service, in.PolicyID)
+		if advanced, ok := e.(interface {
+			PreviewAccessWithOrigin(context.Context, string, string, string, cloudflare.OriginOptions) (store.AccessEnrollment, cloudflare.AllowPolicy, error)
+		}); ok {
+			v, p, err = advanced.PreviewAccessWithOrigin(ctx, in.Hostname, in.Service, in.PolicyID, in.OriginOptions)
+		} else if in.OriginOptions.Empty() {
+			v, p, err = e.PreviewAccess(ctx, in.Hostname, in.Service, in.PolicyID)
+		} else {
+			err = errors.New("protected origin customization is not supported by this engine")
+		}
 	})
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
@@ -129,12 +142,13 @@ func (s *Server) accessPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
-		ID       string    `json:"id"`
-		Hostname string    `json:"hostname"`
-		Service  string    `json:"service"`
-		Policy   string    `json:"policy"`
-		Expires  time.Time `json:"expires"`
-	}{reviewID, v.Hostname, v.Service, p.Name, now.Add(accessReviewTTL)})
+		ID          string    `json:"id"`
+		Hostname    string    `json:"hostname"`
+		Service     string    `json:"service"`
+		Policy      string    `json:"policy"`
+		Expires     time.Time `json:"expires"`
+		TunedOrigin bool      `json:"tunedOrigin,omitempty"`
+	}{reviewID, v.Hostname, v.Service, p.Name, now.Add(accessReviewTTL), v.BaseOriginJSON != ""})
 }
 
 func (s *Server) accessApply(w http.ResponseWriter, r *http.Request) {

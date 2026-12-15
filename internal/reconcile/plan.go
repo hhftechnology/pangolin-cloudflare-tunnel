@@ -74,14 +74,21 @@ type Host struct {
 	// the next sync removes it) or failed (the last write did not land).
 	Route string `json:"route,omitempty"`
 	// PangolinUI marks Pangolin's own dashboard and API.
-	PangolinUI     bool                `json:"pangolinUI"`
-	AccessManaged  bool                `json:"accessManaged,omitempty"`
-	AccessVerified bool                `json:"accessVerified,omitempty"`
-	AccessIssue    string              `json:"accessIssue,omitempty"`
-	accessOverlap  string              // overlapping reservation detected in router discovery
-	AccessPolicyID string              `json:"accessPolicyId,omitempty"`
-	Override       *store.HostOverride `json:"override,omitempty"`
-	DNS            string              `json:"dns,omitempty"`
+	PangolinUI        bool   `json:"pangolinUI"`
+	AccessRetirement  string `json:"accessRetirement,omitempty"`
+	AccessSourceBound bool   `json:"accessSourceBound,omitempty"`
+	AccessAutomatic   bool   `json:"accessAutomatic,omitempty"`
+	AccessManaged     bool   `json:"accessManaged,omitempty"`
+	AccessVerified    bool   `json:"accessVerified,omitempty"`
+	AccessIssue       string `json:"accessIssue,omitempty"`
+	accessPublic      bool
+	accessOverlap     string                   // overlapping reservation detected in router discovery
+	AccessPolicyID    string                   `json:"accessPolicyId,omitempty"`
+	Override          *store.HostOverride      `json:"override,omitempty"`
+	DNS               string                   `json:"dns,omitempty"`
+	Path              string                   `json:"path,omitempty"`
+	OriginOptions     cloudflare.OriginOptions `json:"originOptions,omitzero"`
+	OriginDefaults    cloudflare.OriginOptions `json:"originDefaults,omitzero"`
 }
 
 // DNSChange is one planned DNS change.
@@ -123,8 +130,11 @@ type Plan struct {
 	// desired is the fingerprint of the routes this service manages.
 	desired string
 	// current is the tunnel's ingress list the plan was made from.
-	current []cloudflare.IngressRule
-	// managed identifies the whole-host rules owned by the service after this plan.
+	current         []cloudflare.IngressRule
+	advancedEdit    bool
+	originReceipts  map[string]store.RouteReceipt
+	originSnapshots map[string]cloudflare.OriginOptions
+	// managed identifies the hostnames owned by the service after this plan.
 	managed []string
 	// priorManaged is the observed set before the plan is applied.
 	priorManaged []string
@@ -161,9 +171,12 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 	// Reservations suppress automatic publication even if a router appears mid-review.
 	for name, access := range st.Access {
 		h := add(Host{Hostname: name, Source: "manual", RuleID: access.Marker, Service: access.Service,
-			AccessManaged: true, AccessPolicyID: access.PolicyID})
+			AccessManaged: true, AccessPolicyID: access.PolicyID, AccessRetirement: access.Retirement,
+			AccessSourceBound: access.SourceBound, AccessAutomatic: access.Automatic})
 		classify(cfg, h, !access.Published || !access.Ready())
-		if !access.Published {
+		if access.Retirement != "" {
+			h.Status, h.Reason = StatusDisabled, "Cloudflare Access removal is in progress; the hostname is held"
+		} else if !access.Published {
 			h.Reason = "Protected publication is on hold until Access, ingress and DNS are verified"
 		} else {
 			h.AccessIssue = "Waiting to verify Cloudflare Access enforcement"
@@ -176,7 +189,17 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		h := add(Host{
 			Hostname: host, Source: "manual", RuleID: r.ID, Service: r.Service,
 			NoTLSVerify: r.NoTLSVerify, HTTP2Origin: r.HTTP2Origin,
+			Path: r.Path, OriginDefaults: st.OriginDefaultSnapshots[host],
 		})
+		if h.RuleID == r.ID {
+			h.OriginOptions = h.OriginDefaults.WithOverrides(r.OriginOptions)
+			if r.NoTLSVerify && h.OriginDefaults.NoTLSVerify != nil && r.OriginOptions.NoTLSVerify == nil {
+				h.OriginOptions.NoTLSVerify = boolPtr(true)
+			}
+			if r.HTTP2Origin && h.OriginDefaults.HTTP2Origin != nil && r.OriginOptions.HTTP2Origin == nil {
+				h.OriginOptions.HTTP2Origin = boolPtr(true)
+			}
+		}
 		if h.RuleID != r.ID {
 			continue // a duplicate rule for the same hostname
 		}
@@ -210,7 +233,10 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 			if h == nil {
 				h, isNew = add(Host{Hostname: name, Source: source, Service: cfg.TraefikServiceEndpoint}), true
 			}
-			for reserved := range st.Access {
+			for reserved, enrolled := range st.Access {
+				if name == reserved && enrolled.SourceBound {
+					continue
+				}
 				if cloudflare.AccessOverlap(name, reserved) && (h.accessOverlap == "" || reserved < h.accessOverlap) {
 					h.accessOverlap = reserved
 				}
@@ -266,6 +292,16 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		}
 	}
 
+	// Retired manual hosts still need a visible, persistent dashboard row.
+	for name, mode := range st.AccessModes {
+		if mode == "unpublished" && byName[name] == nil {
+			add(Host{Hostname: name, Source: "manual", Status: StatusDisabled})
+		}
+	}
+	managed := make(map[string]bool, len(st.Managed))
+	for _, name := range st.Managed {
+		managed[name] = true
+	}
 	hosts := make([]Host, 0, len(order))
 	for _, name := range order {
 		h := byName[name]
@@ -280,8 +316,33 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 			if h.Status == StatusPublished {
 				classify(cfg, h, false)
 			}
-			applyOverride(cfg, h, st.Overrides[h.Hostname])
+			o := st.Overrides[h.Hostname]
+			applyOverride(cfg, h, o)
+			h.OriginDefaults = st.OriginDefaultSnapshots[h.Hostname]
+			h.OriginOptions = h.OriginDefaults.WithOverrides(o.OriginOptions)
+			if o.NoTLSVerify != nil && h.OriginDefaults.NoTLSVerify != nil && o.OriginOptions.NoTLSVerify == nil {
+				h.OriginOptions.NoTLSVerify = o.NoTLSVerify
+			}
+			if o.HTTP2Origin && h.OriginDefaults.HTTP2Origin != nil && o.OriginOptions.HTTP2Origin == nil {
+				h.OriginOptions.HTTP2Origin = boolPtr(true)
+			}
 		}
+		if h.OriginOptions.NoTLSVerify != nil {
+			h.NoTLSVerify = *h.OriginOptions.NoTLSVerify
+		}
+		if h.OriginOptions.HTTP2Origin != nil {
+			h.HTTP2Origin = *h.OriginOptions.HTTP2Origin
+		}
+		if heldByRetirement(h.Hostname, st.AccessModes) {
+			h.Status, h.Reason = StatusDisabled, "Unpublished by the Cloudflare Access removal action"
+		} else if st.AccessDefault.PolicyID != "" && !h.AccessManaged && !managed[h.Hostname] &&
+			st.AccessModes[h.Hostname] != "exclude" && st.AccessModes[h.Hostname] != "public" && h.Status == StatusPublished {
+			h.Status, h.Reason = StatusDisabled, "Waiting for automatic Cloudflare Access verification"
+			if h.Path != "" {
+				h.Reason = "Automatic Access requires a whole hostname; this path route is held"
+			}
+		}
+		h.accessPublic = st.AccessModes[h.Hostname] == "public"
 		hosts = append(hosts, *h)
 	}
 	slices.SortFunc(hosts, func(a, b Host) int { return cmp.Compare(a.Hostname, b.Hostname) })
@@ -291,7 +352,14 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		if h.Status != StatusPublished {
 			continue
 		}
-		rule := cloudflare.IngressRule{Hostname: h.Hostname, Service: h.Service}
+		if h.AccessManaged {
+			a := st.Access[h.Hostname]
+			if a.Ready() {
+				ingress = append(ingress, protectedIngress(a))
+			}
+			continue
+		}
+		rule := cloudflare.IngressRule{Hostname: h.Hostname, Path: h.Path, Service: h.Service}
 		or := &cloudflare.OriginRequest{}
 		if h.Source != "manual" {
 			if strings.HasPrefix(h.Hostname, "*.") {
@@ -304,15 +372,11 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		} else if h.NoTLSVerify {
 			or.NoTLSVerify = boolPtr(true)
 		}
-		if h.AccessManaged {
-			a := st.Access[h.Hostname]
-			if !a.Ready() {
-				continue
-			}
-			or.Access = accessOrigin(a)
-		}
 		if h.HTTP2Origin {
 			or.HTTP2Origin = boolPtr(true)
+		}
+		if !h.AccessManaged {
+			or.ApplyOptions(h.OriginOptions)
 		}
 		if !or.IsZero() {
 			rule.OriginRequest = or
@@ -321,6 +385,21 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 	}
 	ingress = append(ingress, cloudflare.IngressRule{Service: "http_status:404"})
 	return hosts, ingress
+}
+
+func heldByRetirement(host string, modes map[string]string) bool {
+	if modes[host] == "unpublished" {
+		return true
+	}
+	if !strings.Contains(host, "*") {
+		return false
+	}
+	for name, mode := range modes {
+		if mode == "unpublished" && cloudflare.AccessOverlap(host, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -482,7 +561,7 @@ func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Hos
 				continue
 			}
 			var hostChanges []DNSChange
-			if h.AccessManaged {
+			if h.AccessManaged || h.accessPublic || h.Path != "" {
 				hostChanges = planProtectedDNS(zone, h.Hostname, target, records)
 			} else {
 				hostChanges = planHost(cfg, zone, h.Hostname, target, byName[h.Hostname])
@@ -630,11 +709,11 @@ func managedHostSet(managed []string) map[string]bool {
 	return names
 }
 
-func existingManaged(cfg *config.Config, current []cloudflare.IngressRule, managed []string) []string {
-	mine := managedHostSet(managed)
+func existingManaged(cfg *config.Config, current []cloudflare.IngressRule, st store.State) []string {
+	mine := managedHostSet(st.Managed)
 	var names []string
 	for _, r := range current {
-		if ownedWholeHost(cfg, r, mine) {
+		if ownedRule(cfg, r, st, mine) {
 			names = append(names, config.NormalizeHost(r.Hostname))
 		}
 	}
@@ -645,10 +724,14 @@ func existingManaged(cfg *config.Config, current []cloudflare.IngressRule, manag
 // OtherRules returns the routes this service does not own in their current
 // order. A path rule is always separate from the managed whole hostname.
 func OtherRules(cfg *config.Config, current []cloudflare.IngressRule, managed []string) []cloudflare.IngressRule {
-	mine := managedHostSet(managed)
+	return otherRulesOwned(cfg, current, store.State{Managed: managed})
+}
+
+func otherRulesOwned(cfg *config.Config, current []cloudflare.IngressRule, st store.State) []cloudflare.IngressRule {
+	mine := managedHostSet(st.Managed)
 	var out []cloudflare.IngressRule
 	for _, r := range current {
-		if (r.Path == "" && r.Hostname == "") || ownedWholeHost(cfg, r, mine) {
+		if (r.Path == "" && r.Hostname == "") || ownedRule(cfg, r, st, mine) {
 			continue
 		}
 		r.Hostname = config.NormalizeHost(r.Hostname)
@@ -661,16 +744,27 @@ func OtherRules(cfg *config.Config, current []cloudflare.IngressRule, managed []
 // while applying only the settings this service models. Stop planning when
 // a wanted hostname already belongs to an unrelated whole-host rule.
 func mergeManagedIngress(cfg *config.Config, desired, current []cloudflare.IngressRule, managed []string) ([]cloudflare.IngressRule, error) {
-	mine := managedHostSet(managed)
+	return mergeIngressOwned(cfg, desired, current, store.State{Managed: managed}, nil)
+}
+
+func mergeIngressOwned(cfg *config.Config, desired, current []cloudflare.IngressRule, st store.State, hosts []Host) ([]cloudflare.IngressRule, error) {
+	if err := checkPathOwnership(cfg, desired, current, st); err != nil {
+		return nil, err
+	}
+	mine := managedHostSet(st.Managed)
+	options := make(map[string]cloudflare.OriginOptions, len(hosts))
+	for _, h := range hosts {
+		options[h.Hostname] = h.OriginOptions
+	}
 	byHost := make(map[string]cloudflare.IngressRule, len(current))
 	for _, r := range current {
 		name := config.NormalizeHost(r.Hostname)
-		if r.Path != "" || name == "" {
+		if name == "" || (r.Path != "" && !ownedRule(cfg, r, st, mine)) {
 			continue
 		}
 		// Keep a non-owned rule in the index even if another rule for that
 		// hostname is owned. The collision must not silently take precedence.
-		if prior, ok := byHost[name]; !ok || ownedWholeHost(cfg, prior, mine) {
+		if prior, ok := byHost[name]; !ok || ownedRule(cfg, prior, st, mine) {
 			byHost[name] = r
 		}
 	}
@@ -680,10 +774,17 @@ func mergeManagedIngress(cfg *config.Config, desired, current []cloudflare.Ingre
 		if !ok {
 			continue
 		}
-		if !ownedWholeHost(cfg, existing, mine) {
+		if !ownedRule(cfg, existing, st, mine) {
 			return nil, fmt.Errorf("hostname %s already has a whole-host tunnel route managed outside this service", wanted.Hostname)
 		}
-		existing.Hostname, existing.Service = wanted.Hostname, wanted.Service
+		recorded, ok := visibleReceipt(st, existing)
+		if !ok {
+			recorded = st.ManagedRouteReceipts[wanted.Hostname]
+		}
+		if existing.OriginRequest != nil && len(existing.OriginRequest.Access) > 0 && !options[wanted.Hostname].Empty() {
+			return nil, fmt.Errorf("origin changes for %s are held; its Access gate is not editable through origin settings", wanted.Hostname)
+		}
+		existing.Hostname, existing.Service, existing.Path = wanted.Hostname, wanted.Service, wanted.Path
 		var origin cloudflare.OriginRequest
 		if existing.OriginRequest != nil {
 			origin = *existing.OriginRequest
@@ -697,6 +798,7 @@ func mergeManagedIngress(cfg *config.Config, desired, current []cloudflare.Ingre
 		}
 		origin.HTTPHostHeader, origin.OriginServerName = owned.HTTPHostHeader, owned.OriginServerName
 		origin.NoTLSVerify, origin.HTTP2Origin, origin.MatchSNIToHost = owned.NoTLSVerify, owned.HTTP2Origin, owned.MatchSNIToHost
+		origin.MergeOptionExtras(owned, recorded.OriginKeys, options[wanted.Hostname].ExtraKeys())
 		existing.OriginRequest = nil
 		if !origin.IsZero() {
 			existing.OriginRequest = &origin
@@ -709,23 +811,23 @@ func mergeManagedIngress(cfg *config.Config, desired, current []cloudflare.Ingre
 // HeldRules returns the hostname routes in current that this service put
 // there and that are no longer published. Plan keeps them while a router has
 // an unreadable rule, since that router may still serve them.
-func HeldRules(cfg *config.Config, current []cloudflare.IngressRule, hosts []Host, managed []string) []cloudflare.IngressRule {
+func heldRulesOwned(cfg *config.Config, current []cloudflare.IngressRule, hosts []Host, st store.State) []cloudflare.IngressRule {
 	published, mine := map[string]bool{}, map[string]bool{}
 	for _, h := range hosts {
 		if h.Status == StatusPublished {
 			published[h.Hostname] = true
 		}
 	}
-	for _, name := range managed {
+	for _, name := range st.Managed {
 		mine[config.NormalizeHost(name)] = true
 	}
 	var out []cloudflare.IngressRule
 	for _, r := range current {
 		name := config.NormalizeHost(r.Hostname)
-		if r.Path != "" || name == "" || published[name] {
+		if name == "" || published[name] {
 			continue
 		}
-		if ownedWholeHost(cfg, r, mine) {
+		if ownedRule(cfg, r, st, mine) {
 			r.Hostname = name
 			out = append(out, r)
 		}

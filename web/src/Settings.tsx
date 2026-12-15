@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import type { Ui } from "./App";
-import { Banner, Heading, Text } from "./ui";
+import { Banner, Button, Heading, Text } from "./ui";
+
+import { openAccessControls } from "./AccessDialogs";
+import { DefaultHostnameOptions } from "./OriginOptions";
 
 function Row({
   label,
@@ -50,6 +53,29 @@ export function Settings({ ui }: { ui: Ui }) {
           </ul>
         </Banner>
       )}
+      {!ui.readOnly && s.accessSetup && (
+        <section
+          className="panel summary stack"
+          aria-labelledby="default-access"
+        >
+          <Heading level={3} id="default-access">
+            Default Cloudflare Access
+          </Heading>
+          <Text color="subtle">
+            Protect newly discovered hostnames on the selected tunnel. Existing
+            hostnames change only after a separate review in Services.
+          </Text>
+          <div>
+            <Button
+              appearance="secondary"
+              onClick={() => openAccessControls(ui, { kind: "settings" })}
+            >
+              Configure auto-protect
+            </Button>
+          </div>
+        </section>
+      )}
+      <DefaultHostnameOptions ui={ui} />
       <section className="panel" aria-labelledby="cf">
         <Heading level={3} id="cf" className="panel-head">
           Cloudflare

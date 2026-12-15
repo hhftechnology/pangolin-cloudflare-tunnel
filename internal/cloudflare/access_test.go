@@ -104,3 +104,84 @@ func TestAccessPolicyRejectsNonAllowAndUnsupportedMembership(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessRemovalAdapterRechecksSpecificApplication(t *testing.T) {
+	for _, expected := range []string{"matching", "different audience", "wrong response id", "existing foreign"} {
+		t.Run(expected, func(t *testing.T) {
+			aud := strings.Repeat("a", 64)
+			var deleted bool
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				result := ""
+				switch r.Method + " " + r.URL.Path {
+				case "GET /accounts/acct/access/apps/app":
+					if deleted {
+						http.NotFound(w, r)
+						return
+					}
+					marker := "pct-marker"
+					if expected == "existing foreign" {
+						marker = "external"
+					}
+					result = fmt.Sprintf(`{"id":"app","name":%q,"type":"self_hosted","domain":"photos.example.com","aud":%q}`, marker, aud)
+				case "GET /accounts/acct/access/apps/app/policies":
+					result = `[{"id":"staff","decision":"allow"}]`
+				case "DELETE /accounts/acct/access/apps/app":
+					if expected != "matching" && expected != "wrong response id" {
+						t.Error("deletion was attempted for a changed app")
+					}
+					deleted = true
+					result = `{"id":"app"}`
+					if expected == "wrong response id" {
+						result = `{"id":"other"}`
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"success":true,"result":%s}`, result)
+			}))
+			defer api.Close()
+			c := New(api.URL, "fixture-only", "acct", "tunnel")
+			if exists, err := c.AccessAppExists(t.Context(), "app"); err != nil || !exists {
+				t.Fatalf("expected app before delete: %v %v", exists, err)
+			}
+			requestAudience := aud
+			if expected == "different audience" {
+				requestAudience = strings.Repeat("b", 64)
+			}
+			err := c.DeleteAccessApp(t.Context(), "app", "photos.example.com", "pct-marker", "staff", requestAudience)
+			if (expected == "matching") != (err == nil) {
+				t.Fatalf("unexpected delete result: %v", err)
+			}
+			want := expected == "different audience" || expected == "existing foreign"
+			if exists, err := c.AccessAppExists(t.Context(), "app"); err != nil || exists != want {
+				t.Fatalf("expected app exists=%v after delete, got %v %v", want, exists, err)
+			}
+		})
+	}
+}
+
+func TestAccessExactRejectsDestinationOverrides(t *testing.T) {
+	const host = "photos.example.com"
+	base := `{"id":"app","name":"pct-marker","type":"self_hosted","domain":"photos.example.com","aud":"` + strings.Repeat("a", 64) + `","destinations":[{"type":"public","uri":"photos.example.com"`
+	for _, test := range []struct {
+		name, extras string
+		exact        bool
+	}{
+		{"absent", "", true},
+		{"empty", `,"overrides":[]`, true},
+		{"public override", `,"overrides":[{"behavior":"public","path_pattern":"/health/*"}]`, false},
+		{"unknown override", `,"overrides":[{"behavior":"future","path_pattern":"/other"}]`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var app AccessApp
+			if err := json.Unmarshal([]byte(base+test.extras+`}]`+"}"), &app); err != nil {
+				t.Fatal(err)
+			}
+			if !app.Covers(host) || app.Exact(host, "pct-marker") != test.exact {
+				t.Fatal("application coverage or exact-protection verification misclassified an override")
+			}
+		})
+	}
+}

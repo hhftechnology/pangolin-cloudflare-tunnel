@@ -158,7 +158,7 @@ func (s *Server) changeProfileActive(w http.ResponseWriter, r *http.Request, act
 // journals, Access review tokens or engine state between profiles.
 func isProfileEndpoint(path string) bool {
 	return path == "/api/state" || path == "/api/plan" || path == "/api/sync" || path == "/api/pause" ||
-		path == "/api/rules" || strings.HasPrefix(path, "/api/rules/") ||
+		path == "/api/rules" || path == "/api/hostname-defaults" || strings.HasPrefix(path, "/api/rules/") ||
 		strings.HasPrefix(path, "/api/hosts/") || strings.HasPrefix(path, "/api/access/")
 }
 

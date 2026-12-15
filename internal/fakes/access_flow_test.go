@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,17 @@ import (
 )
 
 func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
+	testAccessDashboardLifecycle(t, "")
+}
+
+func TestAccessRetirementThroughDashboard(t *testing.T) {
+	for _, action := range []string{"unpublish", "make-public"} {
+		t.Run(action, func(t *testing.T) { testAccessDashboardLifecycle(t, action) })
+	}
+}
+
+func testAccessDashboardLifecycle(t *testing.T, retirement string) {
+	t.Helper()
 	const hostname = "protected.example.com"
 	const pw = "test-dashboard-password"
 	cf := fakes.NewCloudflare(token, account, tunnel, "zone-com")
@@ -31,7 +43,7 @@ func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
 	defer ts.Close()
 	var mu sync.Mutex
 	var app cloudflare.AccessApp
-	accessPosts := 0
+	accessPosts, accessDeletes := 0, 0
 	policyDomain := "example.com"
 	accessAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -72,7 +84,24 @@ func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
 			app = cloudflare.AccessApp{ID: "fixture-app", Name: in.Name, Type: "self_hosted", Domain: in.Domain, Audience: strings.Repeat("b", 64)}
 			result = app
 		case "GET /accounts/" + account + "/access/apps/fixture-app":
+			if app.ID == "" {
+				http.NotFound(w, r)
+				return
+			}
 			result = app
+		case "DELETE /accounts/" + account + "/access/apps/fixture-app":
+			if app.ID == "" {
+				http.NotFound(w, r)
+				return
+			}
+			if len(cf.Ingress()) != 1 || len(cf.Records("zone-com")) != 0 {
+				t.Error("Access removal happened while DNS or ingress still existed")
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			accessDeletes++
+			app = cloudflare.AccessApp{}
+			result = map[string]string{"id": "fixture-app"}
 		case "GET /accounts/" + account + "/access/apps/fixture-app/policies":
 			result = []map[string]string{{"id": "staff", "decision": "allow"}}
 		default:
@@ -151,6 +180,13 @@ func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
 	call("POST", "/api/access/apply", map[string]any{"reviewId": id, "confirm": false}, 400)
 	call("POST", "/api/access/apply", map[string]any{"reviewId": id, "confirm": true}, 200)
 	call("POST", "/api/access/apply", map[string]any{"reviewId": id, "confirm": true}, 409)
+	// Exercise the real reconcile.Engine as well as HTTP middleware. This
+	// must read status outside the store mutation, without touching Cloudflare.
+	call("PUT", "/api/access/exclusion", map[string]any{"hostname": hostname, "excluded": true}, 200)
+	if mode := st.Snapshot().AccessModes[hostname]; mode != "exclude" || accessDeletes != 0 || len(cf.Ingress()) != 2 {
+		t.Fatal("exclusion changed current Access enforcement")
+	}
+
 	rules := cf.Ingress()
 	if len(rules) != 2 || rules[0].Hostname != hostname || rules[0].OriginRequest == nil {
 		t.Fatal("expected exact protected ingress and unchanged catch-all")
@@ -201,4 +237,86 @@ func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
 		t.Fatal("policy drift changed external state")
 	}
 
+	mu.Lock()
+	policyDomain = "example.com"
+	app.Destinations = []cloudflare.AccessDestination{{
+		Type: "public", URI: hostname, Overrides: []json.RawMessage{
+			json.RawMessage(`{"behavior":"public","path_pattern":"/health/*"}`),
+		},
+	}}
+	mu.Unlock()
+	if e.Poll(t.Context(), reconcile.TriggerManual, true) {
+		t.Fatal("a new Access public path override must stop writes")
+	}
+	assertVerified(false)
+	mu.Lock()
+	app.Destinations = nil
+	mu.Unlock()
+	if retirement == "" {
+		return
+	}
+	before := len(cf.Requests())
+	p := call("POST", "/api/access/change-preview", map[string]string{
+		"action": retirement, "hostname": hostname,
+	}, 200)
+	review, _ := p["id"].(string)
+	if review == "" || len(cf.Requests()) != before || len(cf.Records("zone-com")) != 1 {
+		t.Fatal("retirement preview was missing or changed provider state")
+	}
+	call("POST", "/api/access/change-apply", map[string]any{"reviewId": review, "confirm": false}, 400)
+	if retirement == "make-public" {
+		call("POST", "/api/access/change-apply", map[string]any{"reviewId": review, "confirm": true, "confirmHostname": "other.example.com"}, 409)
+		// Issue a fresh preview after the mismatched confirmation.
+		p = call("POST", "/api/access/change-preview", map[string]string{"action": retirement, "hostname": hostname}, 200)
+		review, _ = p["id"].(string)
+		if review == "" {
+			t.Fatal("fresh make-public preview was not issued")
+		}
+	}
+	if len(cf.Requests()) != before {
+		t.Fatal("missing or incorrect confirmation wrote provider state")
+	}
+	applied := call("POST", "/api/access/change-apply", map[string]any{
+		"reviewId": review, "confirm": true, "confirmHostname": hostname,
+	}, 200)
+	items, ok := applied["entries"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("expected one retirement outcome: %v", applied)
+	}
+	outcome, _ := items[0].(map[string]any)
+	if outcome["hostname"] != hostname || outcome["status"] != "success" {
+		t.Fatalf("retirement did not succeed: %v", applied)
+	}
+	call("POST", "/api/access/change-apply", map[string]any{
+		"reviewId": review, "confirm": true, "confirmHostname": hostname,
+	}, 409)
+	want := []string{
+		"DELETE /zones/zone-com/dns_records/" + records[0].ID,
+		"PUT /accounts/" + account + "/cfd_tunnel/" + tunnel + "/configurations",
+	}
+	mu.Lock()
+	deleted, remaining := accessDeletes, app.ID
+	mu.Unlock()
+	if deleted != 1 || remaining != "" || !slices.Equal(cf.Requests()[before:], want) ||
+		len(cf.Ingress()) != 1 || len(cf.Records("zone-com")) != 0 {
+		t.Fatalf("retirement writes differ from the expected journal: %v", cf.Requests()[before:])
+	}
+	mode := st.Snapshot().AccessModes[hostname]
+	if retirement == "unpublish" {
+		if mode != "unpublished" {
+			t.Fatalf("expected durable unpublished hold, got %q", mode)
+		}
+	} else if mode != "public" {
+		t.Fatalf("expected explicit public publication to be queued, got %q", mode)
+	}
+	if _, err := e.SyncNow(t.Context(), reconcile.TriggerManual); err != nil {
+		t.Fatal(err)
+	}
+	public := retirement == "make-public"
+	if (len(cf.Ingress()) == 2) != public || (len(cf.Records("zone-com")) == 1) != public {
+		t.Fatalf("subsequent normal sync should set public=%t", public)
+	}
+	if public && (cf.Ingress()[0].Hostname != hostname || cf.Ingress()[0].OriginRequest != nil) {
+		t.Fatal("normal sync did not publish the exact confirmed host without the managed Access gate")
+	}
 }

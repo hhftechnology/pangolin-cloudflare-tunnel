@@ -71,6 +71,10 @@ func (p accessPolicy) eligible() bool {
 type AccessDestination struct {
 	Type string `json:"type"`
 	URI  string `json:"uri"`
+	// A destination override can make a path public without a Bypass policy.
+	// Keep any override, including an unknown behavior, so exact-host
+	// verification can reject applications we cannot prove fully protected.
+	Overrides []json.RawMessage `json:"overrides,omitempty"`
 }
 
 type AccessApp struct {
@@ -138,7 +142,7 @@ func (a AccessApp) Exact(host, marker string) bool {
 		found = true
 	}
 	for _, d := range a.Destinations {
-		if d.Type != "public" || d.URI != host {
+		if d.Type != "public" || d.URI != host || len(d.Overrides) != 0 {
 			return false
 		}
 		found = true
@@ -292,4 +296,55 @@ func (c *Client) VerifyAccessApp(ctx context.Context, id, host, marker, policy s
 		return AccessApp{}, errors.New("the Cloudflare did not verify the one selected Allow policy")
 	}
 	return app, nil
+}
+
+// AccessAppExists verifies the recorded account application by ID. Callers
+// must also check the complete account and zone application lists; absence
+// here alone says nothing about other applications protecting the hostname.
+func (c *Client) AccessAppExists(ctx context.Context, id string) (bool, error) {
+	path, err := c.accessPath()
+	if err != nil || !validID.MatchString(id) {
+		return false, errors.New("invalid Cloudflare Access application")
+	}
+	var app AccessApp
+	_, err = c.do(ctx, http.MethodGet, path+"/apps/"+id, nil, &app)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if app.ID != id {
+		return false, ErrInvalidResponse
+	}
+	return true, nil
+}
+
+// DeleteAccessApp removes only the account application still matching the
+// managed marker, exact hostname, policy and audience. A caller must first
+// withdraw and verify the DNS and ingress. It must also verify the deletion:
+// Cloudflare can commit it even if the response is lost.
+func (c *Client) DeleteAccessApp(ctx context.Context, id, host, marker, policy, audience string) error {
+	app, err := c.VerifyAccessApp(ctx, id, host, marker, policy)
+	if err != nil {
+		return err
+	}
+	if app.Audience != audience {
+		return errors.New("the Cloudflare Access audience changed; application deletion was refused")
+	}
+	path, err := c.accessPath()
+	if err != nil {
+		return err
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if _, err := c.do(ctx, http.MethodDelete, path+"/apps/"+id, nil, &out); err != nil {
+		return err
+	}
+	if out.ID != id {
+		return ErrInvalidResponse
+	}
+	return nil
 }

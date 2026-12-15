@@ -85,6 +85,9 @@ type Engine struct {
 	fingerprint string
 	tunnelRead  time.Time
 	accessRead  time.Time
+	// Automatic enrollment scheduling is guarded by syncMu (including settings).
+	accessAutoNext  time.Time
+	accessAutoAfter string
 	// live holds the hostnames the tunnel is known to route, once a sync
 	// has read them (liveKnown). ingressFailed is set when the last sync
 	// could not write the tunnel's routes, and held names routes kept for a
@@ -207,6 +210,7 @@ func (e *Engine) poll(ctx context.Context, trigger string, force bool) (synced, 
 		e.log.Warn("could not read routers; Cloudflare left unchanged", "source", e.cfg.RouterSource(), "error", err)
 		return false, false
 	}
+	e.automaticAccess(ctx, routers)
 	st := e.store.Snapshot()
 	hosts, ingress := Desired(e.cfg, e.cfg.RouterSource(), routers, st)
 	fp := fingerprint(ingress, UnreadableRouters(e.cfg, routers))
@@ -237,6 +241,9 @@ func (e *Engine) poll(ctx context.Context, trigger string, force bool) (synced, 
 	// Discovery can change without changing the desired ingress fingerprint:
 	// a conflicting router is suppressed before building its ingress rule.
 	accessErr := checkAccessDiscovery(hosts)
+	if accessErr == nil {
+		accessErr = e.checkSourceAccessDiscovery(st, routers)
+	}
 	if accessErr == nil {
 		accessErr = e.checkAccessBindings(st)
 	}
@@ -381,11 +388,13 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	if err := checkAccessDiscovery(hosts); err != nil {
 		return Plan{}, err
 	}
+	if err := e.checkSourceAccessDiscovery(st, routers); err != nil {
+		return Plan{}, err
+	}
 	if err := e.checkAccessBindings(st); err != nil {
 		return Plan{}, err
 	}
 	bad := UnreadableRouters(e.cfg, routers)
-	fp := fingerprint(ingress, bad)
 	e.mu.RLock()
 	if e.managedPending != nil {
 		st.Managed = *e.managedPending
@@ -401,11 +410,37 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	if err := e.verifyAccessPlan(ctx, st, current); err != nil {
 		return Plan{}, err
 	}
-	ingress, err = mergeManagedIngress(e.cfg, ingress, current, st.Managed)
+	snapshots, err := prepareOriginSnapshots(&st, hosts, current)
 	if err != nil {
 		return Plan{}, err
 	}
-	others := OtherRules(e.cfg, current, st.Managed)
+	if len(snapshots) != 0 {
+		hosts, ingress = Desired(e.cfg, e.cfg.RouterSource(), routers, st)
+	}
+	fp := fingerprint(ingress, bad)
+	if err := checkPublicAccessHold(ctx, e, st, hosts, routers, ingress, current); err != nil {
+		return Plan{}, err
+	}
+	ingress, err = mergeIngressOwned(e.cfg, ingress, current, st, hosts)
+	if err != nil {
+		return Plan{}, err
+	}
+	others := otherRulesOwned(e.cfg, current, st)
+	if st.AccessDefault.PolicyID != "" {
+		mine := managedHostSet(st.Managed)
+		wanted := make(map[string]bool, len(ingress))
+		for _, route := range ingress {
+			wanted[config.NormalizeHost(route.Hostname)] = true
+		}
+		for _, r := range current {
+			name := config.NormalizeHost(r.Hostname)
+			// The legacy service-endpoint heuristic is not authority to
+			// retire existing routes merely because auto-protect is enabled.
+			if name != "" && !mine[name] && !wanted[name] && ownedWholeHost(e.cfg, r, mine) {
+				others = append(others, r)
+			}
+		}
+	}
 	for _, r := range current {
 		a, ok := st.Access[r.Hostname]
 		if ok && a.Ready() && !a.Published && matchesAccessOrigin(r, a) {
@@ -417,7 +452,7 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	var held []cloudflare.IngressRule
 	var warnings []string
 	if len(bad) > 0 {
-		held = HeldRules(e.cfg, current, hosts, st.Managed)
+		held = heldRulesOwned(e.cfg, current, hosts, st)
 		warnings = append(warnings, fmt.Sprintf("router %s has a rule this service cannot read, so the routes it published before are kept until the rule is fixed",
 			strings.Join(bad, ", ")))
 	}
@@ -425,10 +460,13 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
+	receipts := makeRouteReceipts(st, hosts, ingress, held)
 	p := Plan{Hosts: hosts, Ingress: arranged, DNS: []DNSChange{},
 		Warnings: warnings, desired: fp, current: current,
-		managed:      slices.Sorted(maps.Keys(hostnames(slices.Concat(ingress, held)))),
-		priorManaged: existingManaged(e.cfg, current, st.Managed),
+		managed:        slices.Sorted(maps.Keys(liveHostnames(slices.Concat(ingress, held), receipts))),
+		priorManaged:   existingManaged(e.cfg, current, st),
+		originReceipts: receipts, originSnapshots: snapshots,
+		advancedEdit: len(receipts) != 0 || len(st.ManagedRouteReceipts) != 0 || len(st.PendingRouteReceipts) != 0,
 	}
 	for _, r := range others {
 		if r.Hostname != "" && !slices.Contains(p.IngressKept, r.Hostname) {
@@ -458,10 +496,18 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	for name := range st.Access {
 		dnsKept = append(dnsKept, name) // do not delete DNS for a held Access enrollment
 	}
+	for name, mode := range st.AccessModes {
+		if mode == "public" || mode == "unpublished" {
+			dnsKept = append(dnsKept, name)
+		}
+	}
 	if customCatchAll(current) {
 		dnsKept = append(dnsKept, "")
 	}
 	dns, dnsWarnings, unreadable := PlanDNS(ctx, e.cfg, e.cf, p.Hosts, dnsKept)
+	if st.AccessDefault.PolicyID != "" {
+		dns = withholdUnprotectedDNS(st, p.Hosts, dns)
+	}
 	if dns != nil {
 		p.DNS = dns
 	}
@@ -559,6 +605,7 @@ func (e *Engine) SyncNow(ctx context.Context, trigger string) (store.Run, error)
 		e.mu.Unlock()
 		return store.Run{}, fmt.Errorf("read routers: %w", err)
 	}
+	e.automaticAccess(ctx, routers)
 	return e.sync(ctx, trigger, routers)
 }
 
@@ -597,6 +644,11 @@ func (e *Engine) sync(ctx context.Context, trigger string, routers []traefik.Rou
 		if e.cfg.DryRun {
 			return e.dryRun(run, p)
 		}
+		if err := e.stageHostnameOptions(p); err != nil {
+			run.Result, run.Error, run.FinishedAt = "failed", "Could not save hostname settings before changing the tunnel", e.now().UTC()
+			e.record(run)
+			return run, fmt.Errorf("stage hostname options: %w", err)
+		}
 		run.Operations, ingressErr = Apply(ctx, e.cf, e.cfg, p, e.log)
 		if errors.Is(ingressErr, cloudflare.ErrIngressChanged) && attempt == 0 {
 			e.log.Info("the tunnel's routes changed during the sync; planning again")
@@ -620,7 +672,18 @@ func (e *Engine) sync(ctx context.Context, trigger string, routers []traefik.Rou
 	}
 	var ownershipErr error
 	if applied {
-		ownershipErr = e.remember(p.managed)
+		// Do not discard the reviewed public-route gate if only the ingress
+		// write landed. A later plan must not publish DNS for a different route.
+		snapshot := e.store.Snapshot()
+		confirmed := slices.DeleteFunc(slices.Clone(p.managed), func(name string) bool {
+			if snapshot.AccessModes[name] != "public" || slices.Contains(snapshot.Managed, name) {
+				return false
+			}
+			return !slices.ContainsFunc(p.Hosts, func(h Host) bool {
+				return h.Hostname == name && h.DNS == DNSOK
+			})
+		})
+		ownershipErr = e.remember(confirmed, p.originReceipts)
 		if err := ownershipErr; err != nil {
 			run.Operations = append(run.Operations, store.Operation{Kind: "state", Action: "save",
 				Target: "managed hostnames", Result: "failed", Error: "could not persist managed hostname ownership"})
@@ -709,9 +772,9 @@ func (e *Engine) observe(p Plan, st store.State, known, applied, failed bool) {
 	if !known || failed {
 		setAccessObservation(p.Hosts, st, false, "Cloudflare Access enforcement could not be verified after the ingress change")
 	}
-	e.live, e.ours = hostnames(p.current), p.priorManaged
+	e.live, e.ours = liveHostnames(p.current, st.ManagedRouteReceipts, st.PendingRouteReceipts), p.priorManaged
 	if applied {
-		e.live, e.ours = hostnames(p.Ingress), p.managed
+		e.live, e.ours = liveHostnames(p.Ingress, p.originReceipts), p.managed
 	}
 	e.held = map[string]bool{}
 	for _, n := range p.IngressHeld {
@@ -747,11 +810,18 @@ func planned(p Plan) []store.Operation {
 	return ops
 }
 
-func hostnames(rules []cloudflare.IngressRule) map[string]bool {
+func liveHostnames(rules []cloudflare.IngressRule, receipts ...map[string]store.RouteReceipt) map[string]bool {
 	m := map[string]bool{}
 	for _, r := range rules {
-		if r.Hostname != "" && r.Path == "" {
-			m[config.NormalizeHost(r.Hostname)] = true
+		host := config.NormalizeHost(r.Hostname)
+		if host == "" {
+			continue
+		}
+		if r.Path == "" || slices.ContainsFunc(receipts, func(byHost map[string]store.RouteReceipt) bool {
+			rec, ok := byHost[host]
+			return ok && rec.Path == r.Path && rec.Digest == ingressDigest(r)
+		}) {
+			m[host] = true
 		}
 	}
 	return m
@@ -769,11 +839,16 @@ func ingressApplied(ops []store.Operation) bool {
 
 // remember saves the hostnames this service put on the tunnel, so a later
 // sync can tell them from routes added outside it.
-func (e *Engine) remember(managed []string) error {
+func (e *Engine) remember(managed []string, receipts map[string]store.RouteReceipt) error {
 	st := e.store.Snapshot()
 	untracked := slices.ContainsFunc(managed, func(host string) bool { return st.ManagedSince[host].IsZero() })
-	if !slices.Equal(st.Managed, managed) || untracked {
-		if err := e.store.Update(func(s *store.State) error { s.TrackManaged(managed, e.now()); return nil }); err != nil {
+	if !slices.Equal(st.Managed, managed) || untracked || !sameRouteReceipts(st.ManagedRouteReceipts, receipts) ||
+		len(st.PendingRouteReceipts) != 0 {
+		if err := e.store.Update(func(s *store.State) error {
+			s.TrackManaged(managed, e.now())
+			s.ManagedRouteReceipts, s.PendingRouteReceipts = receipts, nil
+			return nil
+		}); err != nil {
 			e.mu.Lock()
 			e.managedPending = &managed
 			e.mu.Unlock()
@@ -878,10 +953,13 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 		}
 	}
 	// A successful PUT is not proof Cloudflare retained the JWT gate.
-	if ingressErr == nil && p.IngressChanged && slices.ContainsFunc(p.Hosts, func(h Host) bool { return h.AccessManaged && h.Status == StatusPublished }) {
+	if ingressErr == nil && p.IngressChanged && (p.advancedEdit || slices.ContainsFunc(p.Hosts, func(h Host) bool { return h.AccessManaged && h.Status == StatusPublished })) {
 		latest, err := cf.Ingress(ctx)
 		if err != nil || !cloudflare.SameIngress(latest, p.Ingress) {
 			ingressErr = errors.New("protected ingress could not be verified after applying; DNS was not changed")
+			if p.advancedEdit {
+				ingressErr = errors.New("the updated tunnel route or origin settings could not be verified; DNS was not changed")
+			}
 			ops[0].Result, ops[0].Error = "failed", ingressErr.Error()
 			ops = append(ops, store.Operation{Kind: "ingress", Action: "verify", Target: "tunnel ingress", Result: "failed", Error: ingressErr.Error()})
 		}

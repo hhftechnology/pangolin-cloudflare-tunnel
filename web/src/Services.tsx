@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import {
   LayoutDashboard,
   Pencil,
@@ -9,7 +9,13 @@ import {
   Shield,
   Trash2,
 } from "lucide-react";
-import type { Host, Rule, RuleInput } from "./api";
+import {
+  errorText,
+  type Host,
+  type HostnameDefaults,
+  type Rule,
+  type RuleInput,
+} from "./api";
 import type { Ui } from "./App";
 
 import {
@@ -21,69 +27,33 @@ import {
 } from "./hosts";
 import { SegmentedControl } from "../yads/components/SegmentedControl";
 import { InputGroup } from "../yads/components/Input";
+import { Link } from "../yads/components/Link";
+import { Select } from "../yads/components/Select";
+import {
+  compactOptions,
+  OriginHelp,
+  OriginSections,
+  type OriginDraft,
+} from "./OriginOptions";
 import {
   Badge,
   Banner,
   Button,
-  checked,
+  Checkbox,
   Empty,
   field,
   Form,
   StatusBadge,
-  Checkbox,
+  Switch,
   Field,
   Heading,
-  Icon,
   LoadingPanel,
+  Icon,
   Text,
   TextField,
 } from "./ui";
 
-const AccessEditor = lazy(() =>
-  import("./AccessEditor").then((module) => ({ default: module.AccessEditor })),
-);
-
-class AccessDialogBoundary extends Component<
-  { children: ReactNode; close: () => void },
-  { failed: boolean }
-> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    if (!this.state.failed) return this.props.children;
-    return (
-      <div className="stack">
-        <Banner type="danger" title="Access setup could not be loaded" />
-        <p>
-          Reload to try again, or close this dialog to keep using the dashboard.
-        </p>
-        <div className="line">
-          <Button appearance="secondary" onClick={this.props.close}>
-            Close setup
-          </Button>
-          <Button onClick={() => window.location.reload()}>Reload page</Button>
-        </div>
-      </div>
-    );
-  }
-}
-
-function openAccessEditor(ui: Ui, pending?: Host) {
-  ui.showScoped(
-    pending ? "Resume protected hostname" : "Protect a new hostname",
-    (close) => (
-      <AccessDialogBoundary close={close}>
-        <Suspense fallback={<LoadingPanel label="Loading Access setup…" />}>
-          <AccessEditor ui={{ ...ui, close }} pending={pending} />
-        </Suspense>
-      </AccessDialogBoundary>
-    ),
-  );
-}
+import { openAccessControls, openAccessEditor } from "./AccessDialogs";
 
 const filters: [Filter, string][] = [
   ["all", "All"],
@@ -132,6 +102,16 @@ export function Services({ ui }: { ui: Ui }) {
               />
             </InputGroup>
           </div>
+          {!ui.readOnly &&
+            ui.state.settings.accessSetup &&
+            hosts.some((h) => h.route === "live" && !h.accessManaged) && (
+              <Button
+                appearance="secondary"
+                onClick={() => openAccessControls(ui, { kind: "bulk" })}
+              >
+                Review bulk Access setup
+              </Button>
+            )}
           {!ui.readOnly && ui.state.settings.accessSetup && (
             <Button
               startIcon={Shield}
@@ -277,6 +257,11 @@ function HostOrigin({ host: h }: { host: Host }) {
   return (
     <div className="stack tight-stack">
       <code>{h.service || "–"}</code>
+      {h.path && (
+        <Text color="subtle" size="sm">
+          Path: <code>{h.path}</code>
+        </Text>
+      )}
       {h.routers && h.routers.length > 0 && (
         <Text color="subtle" size="sm">
           {h.routers.join(", ")}
@@ -318,8 +303,19 @@ function HostActions({
 }) {
   return (
     <div className="line tight row-actions">
+      {ui.state.settings.accessSetup && !h.hostname.includes("*") && (
+        <Button
+          appearance="ghost"
+          aria-label={"Cloudflare Access for " + h.hostname}
+          startIcon={Shield}
+          onClick={() => openAccessControls(ui, { kind: "host", host: h })}
+        />
+      )}
       {h.accessManaged &&
         !h.accessVerified &&
+        !h.accessSourceBound &&
+        !h.accessAutomatic &&
+        !h.accessRetirement &&
         ui.state.settings.accessSetup && (
           <Button
             appearance="secondary"
@@ -335,7 +331,10 @@ function HostActions({
             aria-label={"Edit " + h.hostname}
             startIcon={Pencil}
             onClick={() =>
-              ui.show("Edit " + h.hostname, <RuleEditor ui={ui} rule={rule} />)
+              ui.show(
+                "Edit " + h.hostname,
+                <RuleEditor ui={ui} rule={rule} host={h} />,
+              )
             }
           />
           <Button
@@ -378,9 +377,38 @@ function HostActions({
   );
 }
 
+const originHint =
+  "Use the URL as the connector reaches it, for example http://app:8080. Supports HTTP, HTTPS, TCP, SSH, RDP and SMB.";
+
+function AccessInfo({ host, enabled }: { host?: Host; enabled?: boolean }) {
+  return (
+    <>
+      <Text color="subtle">
+        {host?.accessManaged
+          ? "This hostname already uses a reviewed Cloudflare Access application. Origin settings won’t remove its protection."
+          : enabled
+            ? "Changing origin settings here does not attach or remove an Access application."
+            : "Cloudflare Access setup is not enabled for this tunnel profile."}
+      </Text>
+      <Link
+        href="https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/"
+        external
+      >
+        Configure a Cloudflare Access policy
+      </Link>
+    </>
+  );
+}
+
 export function HostEditor({ ui, host }: { ui: Ui; host: Host }) {
   const o = host.override ?? {};
-  const defaultTLS = ui.state.settings.originNoTLSVerify;
+  const [values, setValues] = useState<OriginDraft>(o.originOptions ?? {});
+  const [publish, setPublish] = useState(!o.disabled);
+  const defaults = {
+    ...host.originDefaults,
+    noTLSVerify: host.noTLSVerify,
+    http2Origin: host.http2Origin,
+  };
   return (
     <Form
       submit="Save"
@@ -403,68 +431,183 @@ export function HostEditor({ ui, host }: { ui: Ui; host: Host }) {
           </Button>
         )
       }
-      action={async (data) => {
-        const noTLS = checked(data, "noTLSVerify");
+      action={async () => {
+        const options = compactOptions(values);
         await ui.api.setHost(host.hostname, {
-          disabled: !checked(data, "publish"),
-          noTLSVerify: noTLS === defaultTLS ? null : noTLS,
-          http2Origin: checked(data, "http2Origin"),
+          disabled: !publish,
+          noTLSVerify: o.noTLSVerify ?? null,
+          http2Origin: o.http2Origin ?? false,
+          ...(options && { originOptions: options }),
         });
         ui.close();
         await ui.refresh();
       }}
     >
-      <Text color="subtle">
-        Routed to <code>{host.service}</code> with the Host header set to{" "}
-        {host.hostname}.
-      </Text>
-      <Field label="Publishing and origin" nativeLabel={false}>
-        <Checkbox.Group
-          className="stack"
-          defaultValue={[
-            ...(!o.disabled ? ["publish"] : []),
-            ...((o.noTLSVerify ?? defaultTLS) ? ["noTLSVerify"] : []),
-            ...(o.http2Origin ? ["http2Origin"] : []),
-          ]}
-        >
-          <Checkbox
-            name="publish"
-            label="Publish through the tunnel"
-            description="Turn off to remove the hostname and its DNS record from Cloudflare."
-          />
-          <Checkbox
-            name="noTLSVerify"
-            label="Skip origin certificate check"
-            description={
-              "For a self-signed certificate on Traefik. The default is " +
-              (defaultTLS ? "on" : "off") +
-              "."
-            }
-          />
-          <Checkbox
-            name="http2Origin"
-            label="Use HTTP/2 to the origin"
-            description="Needed for gRPC services."
-          />
-        </Checkbox.Group>
-      </Field>
+      <Heading level={3}>Hostname</Heading>
+      <div className="panel summary stack">
+        <Text color="subtle" size="sm">
+          Full hostname
+        </Text>
+        <code>{host.hostname}</code>
+      </div>
+      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+        <TextField
+          label="Path (optional)"
+          value={host.path ?? ""}
+          readOnly
+          hint="Managed by the router source."
+        />
+        <TextField
+          label="Service URL"
+          value={host.service}
+          readOnly
+          hint="The origin comes from the selected tunnel profile."
+        />
+      </div>
+      <Checkbox
+        label="Publish through the tunnel"
+        description="Turning this off removes the hostname from the tunnel at the next sync."
+        checked={publish}
+        onCheckedChange={setPublish}
+      />
+      <Heading level={3}>Additional application settings</Heading>
+      <OriginHelp />
+      <OriginSections
+        values={values}
+        defaults={defaults}
+        change={(key, value) =>
+          setValues((current) => ({ ...current, [key]: value }))
+        }
+        access={
+          <AccessInfo host={host} enabled={ui.state.settings.accessSetup} />
+        }
+      />
     </Form>
   );
 }
 
-export function RuleEditor({ ui, rule }: { ui: Ui; rule?: Rule }) {
-  const zones = ui.state.settings.zones.map((z) => z.domain).filter(Boolean);
+export function RuleEditor({
+  ui,
+  rule,
+  host,
+}: {
+  ui: Ui;
+  rule?: Rule;
+  host?: Host;
+}) {
+  const zones = ui.state.settings.zones;
+  const domains = [...new Set(zones.map((z) => z.domain).filter(Boolean))];
+  const known = [...domains]
+    .sort((a, b) => b.length - a.length)
+    .find(
+      (domain) =>
+        rule?.hostname === domain || rule?.hostname.endsWith("." + domain),
+    );
+  const [domain, setDomain] = useState(known ?? domains[0] ?? "");
+  const [subdomain, setSubdomain] = useState(
+    rule && known && rule.hostname !== known
+      ? rule.hostname.slice(0, -known.length - 1)
+      : "",
+  );
+  const [fullHost, setFullHost] = useState(rule?.hostname ?? "");
+  const [filter, setFilter] = useState("");
+  const legacyZone = zones.some((zone) => !zone.domain);
+  const [useFullHost, setUseFullHost] = useState(
+    legacyZone && (!domains.length || Boolean(rule && !known)),
+  );
+  const [protect, setProtect] = useState(false);
+  const [resetOrigin, setResetOrigin] = useState(false);
+  const [profileDefaults, setProfileDefaults] = useState<HostnameDefaults>();
+  const [defaultsError, setDefaultsError] = useState("");
+  const [retryDefaults, setRetryDefaults] = useState(0);
+  useEffect(() => {
+    if (rule) return;
+    const controller = new AbortController();
+    void ui.api
+      .hostnameDefaults(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setProfileDefaults(data);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setDefaultsError(errorText(error));
+      });
+    return () => controller.abort();
+  }, [rule, ui.api, retryDefaults]);
+  const [publish, setPublish] = useState(!rule?.disabled);
+  const [values, setValues] = useState<OriginDraft>(rule?.originOptions ?? {});
+  const entered = subdomain.trim().toLowerCase();
+  const hostname = useFullHost
+    ? fullHost.trim().toLowerCase()
+    : domain && (entered ? entered + "." + domain : domain);
+  const canProtect = !rule && ui.state.settings.accessSetup;
+  const existingDefaults = {
+    ...host?.originDefaults,
+    noTLSVerify: resetOrigin
+      ? (host?.originDefaults?.noTLSVerify ?? false)
+      : (host?.noTLSVerify ?? rule?.noTLSVerify ?? false),
+    http2Origin: resetOrigin
+      ? (host?.originDefaults?.http2Origin ?? false)
+      : (host?.http2Origin ?? rule?.http2Origin ?? false),
+  };
+  const defaults = rule ? existingDefaults : profileDefaults?.originOptions;
+  const filtered = domains.filter(
+    (item) => item === domain || item.includes(filter.trim().toLowerCase()),
+  );
   return (
     <Form
-      submit={rule ? "Save" : "Add hostname"}
+      submit={
+        protect ? "Continue to Access review" : rule ? "Save" : "Add hostname"
+      }
       cancel={ui.close}
       action={async (data) => {
+        const service = field(data, "service");
+        const path = field(data, "path");
+        const options = compactOptions(values);
+        if (!rule && !profileDefaults)
+          throw new Error(
+            "Load the profile’s hostname defaults before saving.",
+          );
+        if (!hostname)
+          throw new Error("Select a configured Cloudflare domain.");
+        if (
+          !useFullHost &&
+          entered &&
+          !/^(?:\*\.|)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(
+            entered,
+          ) &&
+          entered !== "*"
+        ) {
+          throw new Error(
+            "Enter a subdomain without spaces, schemes, or paths.",
+          );
+        }
+        if (protect) {
+          if (
+            !canProtect ||
+            path ||
+            !publish ||
+            hostname.includes("*") ||
+            !/^https?:\/\//i.test(service)
+          ) {
+            throw new Error(
+              "Access review requires a new exact HTTP(S) hostname, publishing enabled, and no Path filter. Nothing was published.",
+            );
+          }
+          openAccessEditor(ui, undefined, {
+            hostname,
+            service,
+            originOptions: options,
+          });
+          return;
+        }
         const input: RuleInput = {
-          hostname: field(data, "hostname"),
-          service: field(data, "service"),
-          noTLSVerify: checked(data, "noTLSVerify"),
-          http2Origin: checked(data, "http2Origin"),
-          disabled: !checked(data, "publish"),
+          hostname,
+          service,
+          ...(path && { path }),
+          ...(options && { originOptions: options }),
+          noTLSVerify: resetOrigin ? false : (rule?.noTLSVerify ?? false),
+          http2Origin: resetOrigin ? false : (rule?.http2Origin ?? false),
+          disabled: !publish,
         };
         if (rule) await ui.api.updateRule(rule.id, input);
         else await ui.api.createRule(input);
@@ -472,49 +615,174 @@ export function RuleEditor({ ui, rule }: { ui: Ui; rule?: Rule }) {
         await ui.refresh();
       }}
     >
-      <Text color="subtle">
-        Publish a service that is not behind Pangolin or Traefik. A rule here
-        takes over a hostname that Traefik also serves.
-      </Text>
-      <TextField
-        name="hostname"
-        label="Hostname"
-        defaultValue={rule?.hostname}
-        hint={
-          "For example, nas." +
-          (zones[0] ?? "example.com") +
-          "." +
-          (zones.length ? " Must be in " + zones.join(" or ") + "." : "")
-        }
-        autoComplete="off"
-        required
-      />
-      <TextField
-        name="service"
-        label="Service URL"
-        defaultValue={rule?.service}
-        hint="Use the URL as cloudflared reaches it, for example http://192.168.1.10:8080. Supports HTTP, HTTPS, TCP, SSH, and RDP."
-        autoComplete="off"
-        required
-      />
-      <Field label="Publishing and origin" nativeLabel={false}>
-        <Checkbox.Group
-          className="stack"
-          defaultValue={[
-            ...(!rule?.disabled ? ["publish"] : []),
-            ...(rule?.noTLSVerify ? ["noTLSVerify"] : []),
-            ...(rule?.http2Origin ? ["http2Origin"] : []),
-          ]}
-        >
-          <Checkbox name="publish" label="Publish through the tunnel" />
-          <Checkbox
-            name="noTLSVerify"
-            label="Skip origin certificate check"
-            description="For https services with a self-signed certificate."
+      <div className="stack tight-stack">
+        <Heading level={3}>Hostname</Heading>
+        <Text color="subtle">
+          Multi-level subdomains may require Advanced Certificate Manager.{" "}
+          <Link
+            href="https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/"
+            external
+          >
+            Learn more
+          </Link>
+        </Text>
+      </div>
+      {legacyZone && domains.length > 0 && (
+        <Switch
+          label="Use a hostname from an unnamed configured zone"
+          checked={useFullHost}
+          onCheckedChange={setUseFullHost}
+        />
+      )}
+      {useFullHost ? (
+        <TextField
+          label="Hostname"
+          value={fullHost}
+          onChange={(event) => setFullHost(event.target.value)}
+          hint="Use a hostname in the zone configured by ID. This does not onboard a Cloudflare for SaaS custom hostname."
+          autoComplete="off"
+          maxLength={253}
+          required
+        />
+      ) : (
+        <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+          <TextField
+            label="Subdomain (optional)"
+            value={subdomain}
+            onChange={(event) => setSubdomain(event.target.value)}
+            placeholder="e.g. www, blog, api"
+            hint="Leave blank to use the domain itself."
+            autoComplete="off"
+            maxLength={253}
           />
-          <Checkbox name="http2Origin" label="Use HTTP/2 to the origin" />
-        </Checkbox.Group>
-      </Field>
+          <div className="stack tight-stack min-w-0">
+            <Field
+              label="Domain"
+              nativeLabel={false}
+              description="Select a configured Cloudflare zone. Custom Cloudflare for SaaS hostnames are not managed here."
+            >
+              <Select
+                value={domain || null}
+                onValueChange={(value) => setDomain(String(value ?? ""))}
+                placeholder="Select a domain"
+                disabled={domains.length === 0}
+              >
+                {filtered.map((item) => (
+                  <Select.Item key={item} value={item}>
+                    {item}
+                  </Select.Item>
+                ))}
+              </Select>
+            </Field>
+            {domains.length > 5 && (
+              <TextField
+                label="Filter domains"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="Find a configured zone"
+                maxLength={253}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      <div className="panel summary stack">
+        <Text color="subtle" size="sm">
+          Full hostname
+        </Text>
+        <code data-testid="hostname-preview">
+          {hostname || "No hostname selected"}
+        </code>
+      </div>
+      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+        <TextField
+          name="path"
+          label="Path (optional)"
+          defaultValue={rule?.path}
+          placeholder="^/blog"
+          hint="A Go regular expression matched against the request path."
+          maxLength={512}
+          autoComplete="off"
+        />
+        <TextField
+          name="service"
+          label="Service URL"
+          defaultValue={rule?.service}
+          hint={originHint}
+          autoComplete="off"
+          required
+        />
+      </div>
+      <Checkbox
+        label="Publish through the tunnel"
+        checked={publish}
+        onCheckedChange={setPublish}
+      />
+      <Heading level={3}>Additional application settings</Heading>
+      <OriginHelp />
+      {!rule &&
+        !profileDefaults &&
+        (defaultsError ? (
+          <Banner
+            type="danger"
+            title="Couldn’t load profile hostname defaults"
+            action={
+              <Button
+                appearance="secondary"
+                onClick={() => {
+                  setDefaultsError("");
+                  setRetryDefaults((value) => value + 1);
+                }}
+              >
+                Retry
+              </Button>
+            }
+          >
+            {defaultsError}
+          </Banner>
+        ) : (
+          <LoadingPanel label="Loading profile hostname defaults…" />
+        ))}
+      {rule && (
+        <div className="line">
+          <Button
+            appearance="secondary"
+            onClick={() => {
+              setValues({});
+              setResetOrigin(true);
+            }}
+          >
+            Use saved hostname defaults
+          </Button>
+          {resetOrigin && (
+            <Text color="subtle" role="status">
+              Origin overrides cleared in this form. Save to apply.
+            </Text>
+          )}
+        </div>
+      )}
+      <OriginSections
+        values={values}
+        defaults={defaults}
+        change={(key, value) =>
+          setValues((current) => ({ ...current, [key]: value }))
+        }
+        access={
+          canProtect ? (
+            <>
+              <Switch
+                label="Protect with Access"
+                description="Continue to the reviewed Access workflow instead of publishing directly. Applies to a new exact HTTP(S) hostname without a Path filter."
+                checked={protect}
+                onCheckedChange={setProtect}
+              />
+              <AccessInfo enabled />
+            </>
+          ) : (
+            <AccessInfo host={host} enabled={ui.state.settings.accessSetup} />
+          )
+        }
+      />
     </Form>
   );
 }

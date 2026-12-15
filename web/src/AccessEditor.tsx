@@ -5,18 +5,27 @@ import {
   type AccessPolicy,
   type AccessPreview,
   type Host,
+  type OriginOptions,
 } from "./api";
 import { Banner, Button, Field, Form, TextField, field } from "./ui";
 import { Select } from "../yads/components/Select";
 
-export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
+export function AccessEditor({
+  ui,
+  pending,
+  draft,
+}: {
+  ui: Ui;
+  pending?: Host;
+  draft?: { hostname: string; service: string; originOptions?: OriginOptions };
+}) {
   const [policies, setPolicies] = useState<AccessPolicy[]>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [review, setReview] = useState<AccessPreview>();
   const [input, setInput] = useState({
-    hostname: pending?.hostname ?? "",
-    service: pending?.service ?? "",
+    hostname: pending?.hostname ?? draft?.hostname ?? "",
+    service: pending?.service ?? draft?.service ?? "",
     policyId: pending?.accessPolicyId ?? "",
   });
 
@@ -108,6 +117,12 @@ export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
           hostname stays on hold. Existing hostnames and policies will not
           change.
         </p>
+        {review.tunedOrigin && (
+          <p className="subtle">
+            Includes the reviewed profile defaults and any origin overrides
+            selected for this hostname.
+          </p>
+        )}
         <p className="subtle small">
           Review expires at {new Date(review.expires).toLocaleTimeString()}.
         </p>
@@ -137,6 +152,7 @@ export function AccessEditor({ ui, pending }: { ui: Ui; pending?: Host }) {
             next.service,
             next.policyId,
             signal,
+            draft?.originOptions,
           );
           if (!signal.aborted) setReview(preview);
         } catch (e) {

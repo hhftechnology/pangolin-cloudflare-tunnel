@@ -5,6 +5,7 @@ package store
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/hhftechnology/pangolin-cloudflare-tunnel/internal/cloudflare"
 )
 
 // FileName is the state file's name inside the data directory.
@@ -25,42 +28,69 @@ const MaxHistory = 50
 
 // HostOverride changes how one hostname from Traefik is published.
 type HostOverride struct {
-	Disabled    bool  `json:"disabled,omitempty"`
-	NoTLSVerify *bool `json:"noTLSVerify,omitempty"`
-	HTTP2Origin bool  `json:"http2Origin,omitempty"`
+	Disabled      bool                     `json:"disabled,omitempty"`
+	NoTLSVerify   *bool                    `json:"noTLSVerify,omitempty"`
+	HTTP2Origin   bool                     `json:"http2Origin,omitempty"`
+	OriginOptions cloudflare.OriginOptions `json:"originOptions,omitzero"`
 }
 
 // Empty reports whether the override changes nothing.
 func (o HostOverride) Empty() bool {
-	return !o.Disabled && o.NoTLSVerify == nil && !o.HTTP2Origin
+	return !o.Disabled && o.NoTLSVerify == nil && !o.HTTP2Origin && o.OriginOptions.Empty()
 }
 
 // Rule is a hostname added in the dashboard that Traefik does not know about.
 type Rule struct {
-	ID          string    `json:"id"`
-	Hostname    string    `json:"hostname"`
-	Service     string    `json:"service"`
-	NoTLSVerify bool      `json:"noTLSVerify,omitempty"`
-	HTTP2Origin bool      `json:"http2Origin,omitempty"`
-	Disabled    bool      `json:"disabled,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID            string                   `json:"id"`
+	Hostname      string                   `json:"hostname"`
+	Service       string                   `json:"service"`
+	NoTLSVerify   bool                     `json:"noTLSVerify,omitempty"`
+	HTTP2Origin   bool                     `json:"http2Origin,omitempty"`
+	Disabled      bool                     `json:"disabled,omitempty"`
+	CreatedAt     time.Time                `json:"createdAt"`
+	Path          string                   `json:"path,omitempty"`
+	OriginOptions cloudflare.OriginOptions `json:"originOptions,omitzero"`
 }
 
-// AccessEnrollment reserves a new hostname before creating any provider resource.
+// AccessDefault holds the reviewed reusable Allow policy for this profile.
+// An empty policy disables new automatic enrollments, not existing protection.
+type AccessDefault struct {
+	PolicyID     string `json:"policyId,omitempty"`
+	PolicyDigest string `json:"policyDigest,omitempty"`
+}
+
+// AccessEnrollment reserves a hostname before making provider changes.
 type AccessEnrollment struct {
-	Hostname     string `json:"hostname"`
-	Service      string `json:"service"`
-	PolicyID     string `json:"policyId"`
-	PolicyDigest string `json:"policyDigest"`
-	Marker       string `json:"marker"`
-	Team         string `json:"team"`
-	ZoneID       string `json:"zoneId"`
-	TunnelID     string `json:"tunnelId"`
-	AccountID    string `json:"accountId"`
-	Attempted    bool   `json:"attempted"`
-	Published    bool   `json:"published"`
-	AppID        string `json:"appId,omitempty"`
-	Audience     string `json:"audience,omitempty"`
+	Hostname                     string `json:"hostname"`
+	Service                      string `json:"service"`
+	PolicyID                     string `json:"policyId"`
+	PolicyDigest                 string `json:"policyDigest"`
+	Marker                       string `json:"marker"`
+	Team                         string `json:"team"`
+	ZoneID                       string `json:"zoneId"`
+	TunnelID                     string `json:"tunnelId"`
+	AccountID                    string `json:"accountId"`
+	Attempted                    bool   `json:"attempted"`
+	Published                    bool   `json:"published"`
+	AppID                        string `json:"appId,omitempty"`
+	Audience                     string `json:"audience,omitempty"`
+	Automatic                    bool   `json:"automatic,omitempty"`
+	SourceBound                  bool   `json:"sourceBound,omitempty"`
+	CustomOriginJSON             string `json:"customOriginJson,omitempty"`
+	OriginSnapshotJSON           string `json:"originSnapshotJson,omitempty"`
+	BaseOriginJSON               string `json:"baseOriginJson,omitempty"`
+	OwnedDNSID                   string `json:"ownedDnsId,omitempty"`
+	ReplacesIngress              string `json:"replacesIngress,omitempty"`
+	Retirement                   string `json:"retirement,omitempty"`
+	RetirementDNSDigest          string `json:"retirementDnsDigest,omitempty"`
+	RetirementDNSID              string `json:"retirementDnsId,omitempty"`
+	RetirementIngressDigest      string `json:"retirementIngressDigest,omitempty"`
+	RetirementAppDeleteAttempted bool   `json:"retirementAppDeleteAttempted,omitempty"`
+}
+
+func (a AccessEnrollment) usesAccessControls() bool {
+	return a.Automatic || a.SourceBound || a.CustomOriginJSON != "" || a.OriginSnapshotJSON != "" || a.BaseOriginJSON != "" || a.OwnedDNSID != "" || a.ReplacesIngress != "" ||
+		a.Retirement != "" || a.RetirementDNSID != "" || a.RetirementDNSDigest != "" || a.RetirementIngressDigest != "" || a.RetirementAppDeleteAttempted
 }
 
 func (a AccessEnrollment) Ready() bool { return a.AppID != "" && a.Audience != "" }
@@ -87,13 +117,30 @@ type Run struct {
 	Operations []Operation `json:"operations"`
 }
 
+// RouteReceipt is the exact path/configuration this manager last staged or
+// verified in the tunnel. The digest is not a host-wide ownership grant.
+type RouteReceipt struct {
+	Path       string   `json:"path,omitempty"`
+	Digest     string   `json:"digest"`
+	OriginKeys []string `json:"originKeys,omitempty"`
+}
+
 // State is everything the store persists.
 type State struct {
-	Version   int                         `json:"version"`
-	Paused    bool                        `json:"paused"`
-	Overrides map[string]HostOverride     `json:"overrides"`
-	Rules     []Rule                      `json:"rules"`
-	Access    map[string]AccessEnrollment `json:"access,omitempty"`
+	Version       int                         `json:"version"`
+	Paused        bool                        `json:"paused"`
+	Overrides     map[string]HostOverride     `json:"overrides"`
+	Rules         []Rule                      `json:"rules"`
+	Access        map[string]AccessEnrollment `json:"access,omitempty"`
+	AccessDefault AccessDefault               `json:"accessDefault,omitzero"`
+	// AccessModes stores explicit exclusions and persistent unpublished holds.
+	AccessModes map[string]string `json:"accessModes,omitempty"`
+	// AccessPublicRoutes records the reviewed route identity before public publication.
+	AccessPublicRoutes     map[string]string                   `json:"accessPublicRoutes,omitempty"`
+	OriginDefaults         cloudflare.OriginOptions            `json:"originDefaults,omitzero"`
+	OriginDefaultSnapshots map[string]cloudflare.OriginOptions `json:"originDefaultSnapshots,omitempty"`
+	ManagedRouteReceipts   map[string]RouteReceipt             `json:"managedRouteReceipts,omitempty"`
+	PendingRouteReceipts   map[string]RouteReceipt             `json:"pendingRouteReceipts,omitempty"`
 	// Managed lists the hostnames the last successful sync put on the
 	// tunnel. A route for any other hostname that does not point at
 	// Traefik was added outside this service and is left alone.
@@ -136,19 +183,63 @@ func Open(dir string) (*Store, []string, error) {
 		if err := json.Unmarshal(b, &st); err != nil {
 			return nil, nil, fmt.Errorf("read state: invalid JSON; restore the state file before restarting: %w", err)
 		}
-		if st.Version != 1 && st.Version != 2 {
+		if st.Version < 1 || st.Version > 4 {
 			return nil, nil, fmt.Errorf("read state: unsupported version %d; restore a compatible state file before restarting", st.Version)
 		}
 		if st.Version == 2 && len(st.Access) == 0 {
 			return nil, nil, errors.New("read state: missing Access safety journal; restore the state file before restarting")
 		}
+		if (st.AccessDefault.PolicyID == "") != (st.AccessDefault.PolicyDigest == "") ||
+			(st.Version == 3 && !hasAccessControls(st)) || (st.Version < 3 && hasAccessControls(st)) {
+			return nil, nil, errors.New("read state: incomplete Access controls; restore the state file before restarting")
+		}
+		for name, mode := range st.AccessModes {
+			if name == "" || (mode != "exclude" && mode != "unpublished" && mode != "public") ||
+				(mode == "public" && st.AccessPublicRoutes[name] == "") {
+				return nil, nil, errors.New("read state: invalid Access host control; restore the state file before restarting")
+			}
+		}
+		for name, digest := range st.AccessPublicRoutes {
+			if st.AccessModes[name] != "public" || len(digest) != 64 {
+				return nil, nil, errors.New("read state: invalid public Access review; restore the state file before restarting")
+			}
+		}
 		for name, access := range st.Access {
+			if access.CustomOriginJSON != "" {
+				var custom cloudflare.OriginOptions
+				if json.Unmarshal([]byte(access.CustomOriginJSON), &custom) != nil || custom.Empty() || access.BaseOriginJSON == "" {
+					return nil, nil, errors.New("read state: invalid reviewed Access origin overrides; restore before restarting")
+				}
+			}
+
+			if access.OriginSnapshotJSON != "" {
+				snapshot, ok := st.OriginDefaultSnapshots[name]
+				b, err := json.Marshal(snapshot)
+				if err != nil || !ok || snapshot.Empty() || string(b) != access.OriginSnapshotJSON {
+					return nil, nil, errors.New("read state: missing reviewed Access origin defaults; restore before restarting")
+				}
+			}
 			if name == "" || name != access.Hostname || access.Marker == "" || access.Service == "" ||
 				access.PolicyID == "" || access.PolicyDigest == "" || access.Team == "" || access.ZoneID == "" ||
 				access.TunnelID == "" || access.AccountID == "" ||
 				(access.AppID == "") != (access.Audience == "") ||
-				(access.Published && (!access.Ready() || !access.Attempted)) {
+				(access.Published && (!access.Ready() || !access.Attempted)) ||
+				(access.Retirement != "" && access.Retirement != "unpublish" && access.Retirement != "make-public") ||
+				(access.Retirement == "" && (access.RetirementDNSID != "" || access.RetirementDNSDigest != "" || access.RetirementIngressDigest != "" || access.RetirementAppDeleteAttempted)) {
 				return nil, nil, errors.New("read state: incomplete Access safety journal; restore the state file before restarting")
+			}
+		}
+		if (st.Version == 4) != hasOriginFeatures(st) {
+			return nil, nil, errors.New("read state: incomplete origin settings or path ownership journal; restore before restarting")
+		}
+		for _, receipts := range []map[string]RouteReceipt{st.ManagedRouteReceipts, st.PendingRouteReceipts} {
+			for host, r := range receipts {
+				if host == "" || len(r.Digest) != sha256.Size*2 || len(r.Path) > 512 || len(r.OriginKeys) > 14 {
+					return nil, nil, errors.New("read state: invalid managed route receipt; restore before restarting")
+				}
+				if _, err := hex.DecodeString(r.Digest); err != nil {
+					return nil, nil, errors.New("read state: invalid managed route receipt digest; restore before restarting")
+				}
 			}
 		}
 		s.state = normalize(st)
@@ -175,14 +266,64 @@ func empty() State {
 	return State{Version: 1, Overrides: map[string]HostOverride{}, Rules: []Rule{}, Managed: []string{}, History: []Run{}}
 }
 
+func hasAccessControls(st State) bool {
+	if len(st.AccessModes) != 0 || len(st.AccessPublicRoutes) != 0 || st.AccessDefault != (AccessDefault{}) {
+		return true
+	}
+	for _, a := range st.Access {
+		if a.usesAccessControls() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOriginFeatures(st State) bool {
+	if !st.OriginDefaults.Empty() || len(st.OriginDefaultSnapshots) != 0 ||
+		len(st.ManagedRouteReceipts) != 0 || len(st.PendingRouteReceipts) != 0 ||
+		slices.ContainsFunc(st.Rules, func(r Rule) bool { return r.Path != "" || !r.OriginOptions.Empty() }) {
+		return true
+	}
+	for _, a := range st.Access {
+		if a.CustomOriginJSON != "" {
+			return true
+		}
+	}
+	for _, o := range st.Overrides {
+		if !o.OriginOptions.Empty() {
+			return true
+		}
+	}
+	return false
+}
+
 func normalize(st State) State {
-	if len(st.Access) != 0 {
+	if hasOriginFeatures(st) {
+		st.Version = 4 // older builds must not broaden a path to a whole host
+	} else if hasAccessControls(st) {
+		st.Version = 3 // older builds must not republish an unpublished hostname
+	} else if len(st.Access) != 0 {
 		st.Version = 2 // older builds must refuse to start with protected hostnames
 	} else {
 		st.Version = 1
 	}
+	if st.OriginDefaultSnapshots == nil {
+		st.OriginDefaultSnapshots = map[string]cloudflare.OriginOptions{}
+	}
+	if st.ManagedRouteReceipts == nil {
+		st.ManagedRouteReceipts = map[string]RouteReceipt{}
+	}
+	if st.PendingRouteReceipts == nil {
+		st.PendingRouteReceipts = map[string]RouteReceipt{}
+	}
 	if st.Access == nil {
 		st.Access = map[string]AccessEnrollment{}
+	}
+	if st.AccessModes == nil {
+		st.AccessModes = map[string]string{}
+	}
+	if st.AccessPublicRoutes == nil {
+		st.AccessPublicRoutes = map[string]string{}
 	}
 	if st.Overrides == nil {
 		st.Overrides = map[string]HostOverride{}

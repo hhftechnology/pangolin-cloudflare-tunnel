@@ -55,6 +55,8 @@ export const triggerLabel: Record<string, string> = {
   schedule: "Scheduled resync",
   manual: "Sync now",
   settings: "Settings changed",
+  access: "Cloudflare Access",
+  "access-auto": "Automatic Cloudflare Access",
 };
 
 export const sourceLabel = {
