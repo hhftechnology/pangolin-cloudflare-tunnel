@@ -110,6 +110,8 @@ services:
       - ENABLE_DNS_CLEANUP=${ENABLE_DNS_CLEANUP:-true}
       - DNS_OVERWRITE=${DNS_OVERWRITE:-true}
       - POLL_INTERVAL=${POLL_INTERVAL:-10s}
+      - SYNC_MAX_REMOVE_PERCENT=${SYNC_MAX_REMOVE_PERCENT:-50}
+      - DRY_RUN=${DRY_RUN:-false}
       - SKIP_TLS_ROUTES=${SKIP_TLS_ROUTES:-false}
       - LOG_LEVEL=${LOG_LEVEL:-info}
     ports:

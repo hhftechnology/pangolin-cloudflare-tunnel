@@ -107,7 +107,17 @@ A read-only view of the configuration, with the environment variable behind each
 - **If Pangolin or Traefik can't be read, nothing in Cloudflare changes.** Earlier versions could treat a failed read as "no resources" and remove every route.
 - Tunnel routes are written first, then DNS. A failed step is retried on the next poll, and the dashboard shows which one failed.
 - Routes you add to the tunnel by hand in Cloudflare stay, together with their DNS records. The service only changes and removes routes it published itself, and routes that point at `TRAEFIK_SERVICE_ENDPOINT`, which covers the ones version 1.x made. Other tunnel settings, such as WARP routing, are kept too. The preview in **Activity** lists the routes it leaves alone.
-- DNS cleanup only deletes CNAMEs that point at this tunnel and that no route uses any more. A record that points elsewhere is replaced when `DNS_OVERWRITE=true` (the default, as before), or left alone and shown as a conflict when it is `false`.
+- DNS cleanup only deletes CNAMEs that point at this tunnel and that no route uses any more. A record that points elsewhere, a CNAME to another tunnel included, is replaced when `DNS_OVERWRITE=true` (the default, as before), or left alone and shown as a conflict when it is `false`. A name with both an A and an AAAA record has the new CNAME created only after both are removed, and the old records are put back if that fails.
+- The service reads the tunnel's routes again just before it writes them. If someone changed a route in Cloudflare in the meantime, it plans again from the new list instead of overwriting it.
+- Routes are ordered the way `cloudflared` matches them, first match wins: exact hostnames, then path routes, then wildcards, then the catch-all, which always stays last. A hand-made catch-all, such as a custom 404 service, is kept.
+- If a DNS zone can't be read, that zone is left alone and retried on the next poll, and the dashboard says so. If writing the routes fails, no DNS change is made in that sync.
+
+### Safeguards
+
+- **Removal limit:** a sync that would remove more than `SYNC_MAX_REMOVE_PERCENT` of the published hostnames (50% by default, at least 3) is held back and shown in **Activity**. **Sync now** applies it anyway. Set `0` to turn the limit off.
+- **Dry run:** with `DRY_RUN=true` the service plans every sync and shows it in **Activity**, but changes nothing in Cloudflare. Use it to try new settings on a live tunnel.
+- **Strict reading:** an answer from Pangolin, Traefik or Cloudflare that doesn't have the expected shape is treated as an error, so nothing is removed because of a bad read. Reads are retried with a short backoff, and every request has a timeout.
+- **Pause:** **Pause** stops syncing at once, including a sync already waiting to start.
 
 ## Configuration
 
@@ -147,6 +157,8 @@ Every setting is an environment variable. A setting marked *secret* can also be 
 | `DNS_OVERWRITE` | `true` | Replace an existing A, AAAA or CNAME record for a published hostname. |
 | `POLL_INTERVAL` | `10s` | How often to read routers. At least `1s`. |
 | `RESYNC_INTERVAL` | `5m` | Full resync, even without changes. `0` turns it off. |
+| `SYNC_MAX_REMOVE_PERCENT` | `50` | Hold back a sync that would remove more than this share of published hostnames (and at least 3). `0` turns the limit off. |
+| `DRY_RUN` | `false` | Plan and show every sync, but change nothing in Cloudflare. |
 | `DATA_DIR` | `/data` | Where dashboard settings and history are saved. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `LOG_FORMAT` | `text` | `json` for log collectors. |
@@ -237,7 +249,10 @@ pnpm test                                  # unit tests, including the design sy
 pnpm exec playwright install --with-deps chromium
 pnpm e2e                                   # builds, then runs the real service against the fakes
 pnpm screenshots                           # refreshes docs/screenshots
+pnpm walkthrough                           # records a video, a trace and a still of every dashboard step
 ```
+
+`PCT_VIDEO=1 pnpm e2e` also records each end-to-end test. Videos, traces and stills go to `web/test-results`, or to `PCT_OUTPUT_DIR`. `WALKTHROUGH_DWELL_MS` sets how long each step stays on screen in the video (3 seconds by default). The walkthrough checks every step it shows, so a recording is also a test run. CI keeps all of it as the `evidence-dashboard` and `evidence-pangolin-1.28.3` artifacts of each run, and its summary lists every video with its length.
 
 `pnpm e2e` starts the fake APIs and the service on loopback ports 18080 to 18082 by itself. To test the Kiri stack instead, run `E2E_BASE_URL=http://127.0.0.1:8080 E2E_PASSWORD=local-dev-password pnpm exec playwright test`.
 
@@ -258,9 +273,29 @@ Start from a fresh stack each time, since the test creates the first admin. The 
 | `pnpm e2e`, `pnpm screenshots` | The real service, with fake Traefik and Cloudflare that report what 1.28.3 does |
 | `go test -tags pangolin ./test/pangolin` | Real Pangolin 1.28.3, Gerbil and Traefik, with a fake Cloudflare |
 
-Cloudflare is always a fake, so no test needs an account or touches real DNS.
+| `internal/cloudflare/recorded_test.go` | Answers recorded from Cloudflare's real API (`internal/cloudflare/testdata/recorded`) |
+| `test/live/run.sh` | Real Cloudflare, real Pangolin 1.28.3, on your own server (see below) |
+
+Apart from the live test, Cloudflare is a fake or a recording, so no test needs an account or touches real DNS.
+
+CI also runs `staticcheck`, `govulncheck`, `go vet` for every build tag, and fuzzes the parsers for Traefik rules, Pangolin's configuration and Cloudflare's answers, and the route ordering.
+
+### Live test on your own server
+
+[`test/live`](test/live) runs the service against your real Cloudflare account and a real Pangolin 1.28.3 stack, on a server you control. It never runs in CI, and the token never goes to GitHub.
+
+1. Pick a test subdomain with no records under it, such as `pct-test.example.com`. The test refuses to start if any record exists under it.
+2. Create a Cloudflare API token for this test only, with **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit** for that zone.
+3. Copy `test/live/.env.example` to `test/live/.env`, fill it in and run `chmod 600 test/live/.env`. Git ignores that file, and the script refuses to run if anyone else can read it. The four values can also come from environment variables, such as a secret store, which then win over the file.
+4. Run `test/live/run.sh`. It needs Go 1.27 and Docker with the compose plugin.
+
+The test creates a tunnel named `pct-live-test-<time>`, starts Pangolin, Gerbil, Traefik and the service on loopback, creates resources in Pangolin, and checks that they are published to Cloudflare, that turning one off and deleting one removes its route and record, and that nothing changes while syncing is paused. At the end it deletes every record it made, checks that none are left under the subdomain, deletes the tunnel and writes what it created and removed to `test/live/work/report.json`. The service runs with `DNS_OVERWRITE=false`, so it never replaces a record it didn't make.
+
+If a run is interrupted, `test/live/run.sh cleanup` removes leftover `pct-live-test-` tunnels and their records. To watch the dashboard while the test runs, keep the stack with `LIVE_KEEP_STACK=1` and open `http://127.0.0.1:18580` through an SSH tunnel, such as `ssh -L 18580:127.0.0.1:18580 your-server`. Delete the token when you are done.
 
 For dashboard work, run `go run ./cmd/fakes` and the service with the variables from `compose.dev.yml`, then `pnpm dev` in `web`. Vite forwards `/api` to the service on port 8080.
+
+[`docs/dependencies.md`](docs/dependencies.md) lists every dashboard dependency, why it is there and what it adds to the download.
 
 ## Get help and contribute
 

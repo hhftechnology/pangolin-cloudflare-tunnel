@@ -12,6 +12,11 @@
 - `DNS_OVERWRITE`, `RESYNC_INTERVAL`, `LOG_FORMAT`, `DATA_DIR` and `_FILE` variants for secrets.
 - `/healthz` and a Docker health check.
 - Go tests with the race detector and fuzzing, frontend unit tests, and Playwright end-to-end tests against fake Cloudflare and Traefik APIs that report what Pangolin 1.28.3 does.
+- `SYNC_MAX_REMOVE_PERCENT` holds back a sync that would remove more than half of the published hostnames (and at least 3) until you confirm it with **Sync now**.
+- `DRY_RUN` plans and shows every sync without changing Cloudflare.
+- A live test for your own server (`test/live`) against real Cloudflare and Pangolin 1.28.3, with the token kept in a local file or the environment, never in CI.
+- Tests that replay answers recorded from Cloudflare's real API, and a recorded video walkthrough of every dashboard step against the fakes and against real Pangolin 1.28.3, kept as CI artifacts.
+- `staticcheck`, `govulncheck` and more fuzzing in CI.
 - An integration test against a real Pangolin 1.28.3, Gerbil and Traefik stack, run in CI and on Kiri, that creates resources through Pangolin's API and reads them both through Traefik and straight from Pangolin.
 
 ### Changed
@@ -22,7 +27,15 @@
 - Other tunnel settings, such as WARP routing, are kept when the public hostnames are updated.
 - Routes added to the tunnel by hand in Cloudflare are kept, with their DNS records. Only routes this service published, or that point at Traefik, are changed or removed (#5).
 - The README explains how to switch Traefik to the DNS challenge, so new hostnames still get certificates behind the tunnel (#6).
-- Traefik's router list is read across all pages.
+- Traefik's router list is read across all pages, with retries and a timeout on every request.
+- With `DNS_OVERWRITE=false`, a CNAME that points at another tunnel is now a conflict and left alone. Before, it was replaced.
+- Settings of a tunnel route that the service doesn't know about, such as `access` or `connectTimeout`, are kept when it writes routes. Path routes and a custom catch-all made by hand are kept too.
+- Routes are ordered as `cloudflared` matches them: exact hostnames, path routes, wildcards, then the catch-all.
+- The tunnel's routes are read again just before each write, so a route changed in Cloudflare meanwhile is not overwritten.
+- If writing routes fails, DNS is not changed in that sync. An A and AAAA pair is replaced by a CNAME only once both are removed, and restored if that fails.
+- A hostname shows **Waiting to publish** until its route is written, and **Not applied** if writing failed, instead of **Published** straight away.
+- A Pangolin auth badge only counts routers that serve the hostname, and says when only some paths are behind auth.
+- The dashboard keeps you signed in and says so when signing out fails, polls only after the last read finished, and shows held, dry-run and failed syncs as such.
 - A hostname lists only its routers on `TRAEFIK_ENTRYPOINTS`, so Pangolin's `-redirect` routers on `web` no longer crowd each row.
 - The image is built on an empty base, runs as user 65532 and is about 13 MB.
 - `latest` follows releases and `main` only. Development builds use the `dev` tag.
