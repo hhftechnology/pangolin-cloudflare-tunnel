@@ -1,9 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
 import type { Api } from "./api";
 import { Metric } from "../yads/components/Metric/Metric";
 import { SegmentedControl } from "../yads/components/SegmentedControl";
-import { focusRing } from "../yads/lib/focus";
+import { TreeList, type TreeListItem } from "../yads/components/TreeList";
 import {
   type TrafficNode,
   type TrafficWindow,
@@ -18,7 +17,6 @@ import {
   ago,
   Badge,
   Banner,
-  Button,
   Heading,
   LoadingPanel,
   Skeleton,
@@ -138,65 +136,37 @@ export function Traffic({
     return map;
   }, [nodes]);
 
-  function list(parent: string, depth = 0) {
-    const rows = byParent.get(parent);
-    if (!rows?.length || depth > 3) return null;
-    return (
-      <ul className="traffic-level">
-        {rows.map((node) => {
-          const expandable = byParent.has(node.id);
-          const expanded =
-            expandable && (visibility[node.id] ?? node.kind !== "domain");
-          return (
-            <li key={node.id}>
-              <div
-                className="traffic-row"
-                data-selected={nodeId === node.id || undefined}
-              >
-                {expandable ? (
-                  <Button
-                    appearance="ghost"
-                    className="traffic-expand"
-                    aria-label={
-                      (expanded ? "Collapse " : "Expand ") + node.label
-                    }
-                    aria-expanded={expanded}
-                    startIcon={expanded ? ChevronDown : ChevronRight}
-                    onClick={() =>
-                      setVisibility((current) => ({
-                        ...current,
-                        [node.id]: !expanded,
-                      }))
-                    }
-                  />
-                ) : (
-                  <span className="traffic-expand" />
-                )}
-                <button
-                  className={["traffic-choice", ...focusRing].join(" ")}
-                  type="button"
-                  aria-pressed={nodeId === node.id}
-                  onClick={() => setSelection(node.id)}
-                >
-                  <span className="traffic-label">{node.label}</span>
-                  <span className="traffic-rates small subtle">
-                    {hasData(node)
-                      ? formatRate(node.requestsPerMin, "req/min") +
-                        " · " +
-                        formatRate(node.mbps, "Mbps")
-                      : "No recent rate"}
-                  </span>
-                </button>
-                {/* Only a scope that is not current carries a badge. */}
-                {node.state !== "ok" && <TrafficStatus node={node} />}
-              </div>
-              {expanded && list(node.id, depth + 1)}
-            </li>
-          );
-        })}
-      </ul>
-    );
-  }
+  // Four levels at most: all tunnels, a profile, a domain and a hostname.
+  const items = useMemo(() => {
+    function build(parent: string, depth: number): TreeListItem[] {
+      return (byParent.get(parent) ?? []).map((node) => ({
+        id: node.id,
+        label: node.label,
+        description: hasData(node)
+          ? formatRate(node.requestsPerMin, "req/min") +
+            " · " +
+            formatRate(node.mbps, "Mbps")
+          : "No recent rate",
+        // Only a scope that is not current carries a badge.
+        endContent:
+          node.state === "ok" ? undefined : <TrafficStatus node={node} />,
+        children: depth < 3 ? build(node.id, depth + 1) : undefined,
+      }));
+    }
+    return build("", 0);
+  }, [byParent]);
+  // Domains start closed and every other parent open, until someone toggles.
+  const parents = useMemo(
+    () => (nodes ?? []).filter((node) => byParent.has(node.id)),
+    [nodes, byParent],
+  );
+  const expandedIds = useMemo(
+    () =>
+      parents
+        .filter((node) => visibility[node.id] ?? node.kind !== "domain")
+        .map((node) => node.id),
+    [parents, visibility],
+  );
 
   return (
     <section className="stack traffic-page" aria-labelledby="traffic-heading">
@@ -262,7 +232,23 @@ export function Traffic({
             <Heading level={2} id="traffic-scope-title" className="panel-head">
               Tunnels and hostnames
             </Heading>
-            {list("") ?? (
+            {items.length > 0 ? (
+              <TreeList
+                aria-labelledby="traffic-scope-title"
+                className="traffic-tree"
+                items={items}
+                expandedIds={expandedIds}
+                onExpandedChange={(ids) =>
+                  setVisibility(
+                    Object.fromEntries(
+                      parents.map((node) => [node.id, ids.includes(node.id)]),
+                    ),
+                  )
+                }
+                selectedId={nodeId ?? null}
+                onSelectedChange={setSelection}
+              />
+            ) : (
               <Text color="subtle" className="traffic-placeholder">
                 No managed hostnames yet.
               </Text>

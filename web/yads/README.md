@@ -2,7 +2,7 @@
 
 Unmodified registry sources from [Nathan Sanders' YADS at f921bb14](https://github.com/nathan-sanders/yet-another-design-system/tree/f921bb14cc083980e1c6474af7c770809915e3ac). The MIT license is included here and in the production assets.
 
-Registry entries are theme, button, badge, input, field, checkbox, dialog, select, switch, banner, accordion, alert dialog, link, metric (and its trend badge), segmented control, skeleton, toast, nav (SideNav and MobileNav), app shell, top bar, panel, and table plus their runtime dependencies. Files preserve the upstream src directory structure. Update from the upstream registry as a unit. Keep the token layer untouched. The dashboard selects the documented Stone neutral ramp, soft radius and Blue primary using HTML data attributes.
+Registry entries are theme, button, badge, input, field, checkbox, dialog, select, switch, banner, accordion, alert dialog, link, metric (and its trend badge), segmented control, skeleton, toast, nav (SideNav and MobileNav), app shell, top bar, panel, table, and tree list plus their runtime dependencies. Files preserve the upstream src directory structure. Update from the upstream registry as a unit. Keep the token layer untouched. The dashboard selects the documented Stone neutral ramp, soft radius and Blue primary using HTML data attributes.
 
 ## Dashboard conventions
 
@@ -31,8 +31,9 @@ Registry entries are theme, button, badge, input, field, checkbox, dialog, selec
   mobile, plus the rail's 224/56 px transition and the theme's reduced-motion
   handling. Capture evidence locally only; CI runs functional tests.
 - Use `Table` in children mode inside the shared `TableFrame` for the
-  hostname list and the Traffic interval data. Upstream `Table` relies on
-  unchecked index access, so `tsconfig.yads.json` type-checks it and its
+  hostname list and the Traffic interval data, and `TreeList` for the Traffic
+  scopes. Upstream `Table` and `TreeList` rely on unchecked index access, so
+  `tsconfig.yads.json` type-checks them and their
   dependencies with the registry's own index rule, and the dashboard keeps
   `noUncheckedIndexedAccess`. `pnpm run build` runs `tsc -b` for both.
 - Use `Checkbox`, not `Switch`, for options that a Save button commits, and
@@ -41,7 +42,8 @@ Registry entries are theme, button, badge, input, field, checkbox, dialog, selec
   `<meter>` that YADS leaves unwrapped for values with no task, in the first
   categorical data color; the Traffic SVG follows the approved
   no-chart-library plan, with the first two categorical colors; and the
-  Traffic scope list stays hand-built because the pinned `TreeList` nests
-  child rows inside each treeitem, which axe reports as a label-in-name
-  failure. The interval table is visible on demand, including to keyboard
-  and touch users.
+  browser tests set aside axe's label-content-name-mismatch on treeitems
+  only, because `TreeList` names each row by its label while the treeitem
+  also holds its rates, badge and open child rows. Every other rule still
+  runs. The interval table is visible on demand, including to keyboard and
+  touch users.

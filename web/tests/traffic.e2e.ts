@@ -1,7 +1,21 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { blockOtherOrigins, signIn } from "./e2e";
+import { axeViolations, blockOtherOrigins, signIn } from "./e2e";
 import { trafficBuckets, trafficTree } from "./traffic.fixture";
+
+// A tree row is its own <li>, which also holds an open parent's children, so
+// clicks go to the row itself and toggles to the row's own chevron.
+function row(page: Page, name: string) {
+  return page
+    .getByRole("treeitem", { name, exact: true })
+    .locator(":scope > [data-tree-row]");
+}
+
+function toggle(page: Page, name: string) {
+  return page
+    .getByRole("treeitem", { name, exact: true })
+    .getByRole("button", { name: "Toggle children" })
+    .first();
+}
 
 async function supplySnapshot(page: Page) {
   await page.route("**/api/traffic?*", (route) => {
@@ -36,17 +50,28 @@ test("traffic dashboard reads all profiles, changes scope and time window, and i
   await expect(
     page.getByRole("combobox", { name: "Tunnel profile" }),
   ).toHaveCount(0);
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
 
-  await page.getByRole("button", { name: "Expand example.com" }).click();
-  await page
-    .getByRole("button", { name: "grafana.example.com", exact: false })
-    .click();
+  // Walk the tree by keyboard: Right opens example.com, Down steps into it,
+  // and Enter chooses grafana.example.com.
+  const domain = page.getByRole("treeitem", {
+    name: "example.com",
+    exact: true,
+  });
+  await domain.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(domain).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("ArrowDown");
+  const host = page.getByRole("treeitem", { name: "grafana.example.com" });
+  await expect(host).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(host).toHaveAttribute("aria-selected", "true");
   await expect(
     page.getByRole("img", {
       name: "Cloudflare edge traffic for grafana.example.com",
     }),
   ).toBeVisible();
+  expect(await axeViolations(page)).toEqual([]);
   const change = page.waitForRequest((r) =>
     r.url().includes("traffic/series?window=7d"),
   );
@@ -79,7 +104,7 @@ test("traffic dashboard reads all profiles, changes scope and time window, and i
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
 });
 
 test("revisiting Traffic keeps its scope, chart and loaded time window during revalidation", async ({
@@ -121,8 +146,8 @@ test("revisiting Traffic keeps its scope, chart and loaded time window during re
   await expect(
     page.getByRole("img", { name: "Cloudflare edge traffic for All tunnels" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Expand example.com" }).click();
-  await page.getByRole("button", { name: /grafana.example.com/ }).click();
+  await toggle(page, "example.com").click();
+  await row(page, "grafana.example.com").click();
   await page.getByRole("radio", { name: "Last 7 days" }).click();
   const chart = page.getByRole("img", {
     name: "Cloudflare edge traffic for grafana.example.com",
@@ -179,7 +204,7 @@ if (process.env.TRAFFIC_SCREENSHOTS === "1" && !process.env.CI) {
           name: "Cloudflare edge traffic for All tunnels",
         }),
       ).toBeVisible();
-      await page.getByRole("button", { name: "Expand example.com" }).click();
+      await toggle(page, "example.com").click();
       await page.screenshot({
         path: testInfo.outputPath(`traffic-${theme}-desktop.png`),
         fullPage: true,

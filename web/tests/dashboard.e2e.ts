@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { environmentProfile, state as dashboardFixture } from "./fixtures";
 import {
   addRouter,
+  axeViolations,
   blockOtherOrigins,
   failTraefik,
   hostnames,
@@ -78,7 +78,7 @@ test("signs in and shows the tunnel, without accessibility violations", async ({
   await page.getByLabel("Password", { exact: true }).fill("not the password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText("Wrong password.")).toBeVisible();
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
 
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -91,13 +91,11 @@ test("signs in and shows the tunnel, without accessibility violations", async ({
   await expect(page.getByRole("region", { name: "Summary" })).toContainText(
     "Published8",
   );
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
 
   for (const tab of ["Services", "Activity", "Settings"] as const) {
     await open(page, tab);
-    expect((await new AxeBuilder({ page }).analyze()).violations, tab).toEqual(
-      [],
-    );
+    expect(await axeViolations(page), tab).toEqual([]);
   }
 });
 
@@ -599,7 +597,7 @@ test("YADS navigation, reflow, and deferred hostname controls", async ({
           await page.evaluate(() => document.documentElement.scrollWidth),
         ).toBeLessThanOrEqual(width);
         expect(
-          (await new AxeBuilder({ page }).analyze()).violations,
+          await axeViolations(page),
           theme + " " + width + "px " + tab,
         ).toEqual([]);
         expect(
@@ -642,10 +640,7 @@ test("YADS navigation, reflow, and deferred hostname controls", async ({
         dialog.getByRole("checkbox", { name: "Publish through the tunnel" }),
       ).toBeChecked();
       if (width === 320) {
-        expect(
-          (await new AxeBuilder({ page }).analyze()).violations,
-          theme + " edit dialog",
-        ).toEqual([]);
+        expect(await axeViolations(page), theme + " edit dialog").toEqual([]);
       }
       if (captures) {
         await page.screenshot({
@@ -721,7 +716,7 @@ test("the native desktop rail and phone sheet preserve navigation and keyboard f
   await expect(
     sheet.getByRole("link", { name: "Dashboard", exact: true }),
   ).toHaveAttribute("aria-current", "page");
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   if (captures)
     await page.screenshot({
       path: testInfo.outputPath("mobile-sheet-open.png"),
@@ -762,7 +757,7 @@ test("sign-in, loading, empty and recoverable page errors follow the dashboard s
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   await capture("mobile-sign-in");
 
   let release: () => void = () => {};
@@ -798,13 +793,13 @@ test("sign-in, loading, empty and recoverable page errors follow the dashboard s
   }
   await open(page, "Services");
   await expect(page.getByText("No hostnames yet")).toBeVisible();
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   await capture("mobile-empty");
 
   failing = true;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(page.getByText("Router service is restarting.")).toBeVisible();
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   await capture("mobile-recoverable-error");
   failing = false;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -874,7 +869,7 @@ test("page motion keeps content visible and the native Activity panel pushes and
   await expect(
     panel.getByRole("status").filter({ hasText: "Checking pending changes…" }),
   ).toHaveCount(0);
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -906,7 +901,7 @@ test("page motion keeps content visible and the native Activity panel pushes and
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   if (process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI)
     await page.screenshot({
       path: testInfo.outputPath("mobile-panel-open.png"),
@@ -973,7 +968,7 @@ test("edits hostname options on a narrow viewport and applies profile defaults t
     expect(
       await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth),
     ).toBe(true);
-    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    expect(await axeViolations(page)).toEqual([]);
     if (process.env.PCT_YADS_SCREENSHOTS === "1" && !process.env.CI) {
       await dialog
         .getByRole("button", { name: /^TLS\b/ })
@@ -1118,7 +1113,7 @@ test("hostname editor controls align above their help and stack cleanly on mobil
   ).toBeLessThanOrEqual(2);
   await field("Connect Timeout").scrollIntoViewIfNeeded();
   await screenshot("hostname-alignment-connection-desktop.png");
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
 
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });

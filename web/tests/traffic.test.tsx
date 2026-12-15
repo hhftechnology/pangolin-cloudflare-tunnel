@@ -12,6 +12,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// A tree row is its own <li>, which also holds an open parent's children, so
+// clicks go to the row itself and toggles to the row's own chevron.
+function row(name: string) {
+  return screen
+    .getByRole("treeitem", { name })
+    .querySelector<HTMLElement>(":scope > [data-tree-row]")!;
+}
+
+function toggle(name: string) {
+  return within(screen.getByRole("treeitem", { name })).getAllByRole("button", {
+    name: "Toggle children",
+  })[0]!;
+}
+
 function fixtureFetch() {
   const fetcher = vi.fn(async (url: string) =>
     url.startsWith("/api/traffic/series")
@@ -44,10 +58,15 @@ it("shows the edge scope, sampled/partial status and chart, and allows changing 
     }),
   ).toBeDefined();
   expect(
-    screen.queryByRole("button", { name: /grafana.example.com/ }),
+    screen.queryByRole("treeitem", { name: "grafana.example.com" }),
   ).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Expand example.com" }));
-  await user.click(screen.getByRole("button", { name: /grafana.example.com/ }));
+  await user.click(toggle("example.com"));
+  await user.click(row("grafana.example.com"));
+  expect(
+    screen
+      .getByRole("treeitem", { name: "grafana.example.com" })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
   expect(
     await screen.findByRole("img", {
       name: "Cloudflare edge traffic for grafana.example.com",
@@ -69,22 +88,26 @@ it("distinguishes no traffic, stale, unavailable, loading, and unavailable cache
   const user = userEvent.setup();
   render(<Traffic api={client()} />);
   expect(screen.getByRole("status").textContent).toContain("Loading traffic…");
-  await user.click(await screen.findByRole("button", { name: /Staging/ }));
+  await screen.findByRole("tree", { name: "Tunnels and hostnames" });
+  await user.click(row("Staging"));
   let detail = screen.getByRole("region", { name: "Staging" });
   expect(within(detail).getByText("Unavailable")).toBeDefined();
   expect(within(detail).getByText("Add an Analytics Read token")).toBeDefined();
-  await user.click(screen.getByRole("button", { name: /example.net/ }));
+  await user.click(row("example.net"));
   detail = screen.getByRole("region", { name: "example.net" });
   expect(within(detail).getByText("Stale")).toBeDefined();
   expect(within(detail).getByText(/Last updated/)).toBeDefined();
-  await user.click(screen.getByRole("button", { name: /^Home lab/ }));
+  // Choosing a parent row also folds it, as YADS TreeList does.
+  await user.click(row("Home lab"));
   expect(
     within(screen.getByRole("region", { name: "Home lab" })).getByText(
       "Cache-hit share unavailable.",
     ),
   ).toBeDefined();
-  await user.click(screen.getByRole("button", { name: "Expand example.org" }));
-  await user.click(screen.getByRole("button", { name: /files.example.org/ }));
+  expect(screen.queryByRole("treeitem", { name: "example.org" })).toBeNull();
+  await user.click(toggle("Home lab"));
+  await user.click(toggle("example.org"));
+  await user.click(row("files.example.org"));
   expect(
     within(screen.getByRole("region", { name: "files.example.org" })).getByText(
       "No requests in this window.",
@@ -179,10 +202,10 @@ it("drops a disappeared hostname and cancels its chart before loading the All vi
     await vi.advanceTimersByTimeAsync(0);
   });
   act(() => {
-    screen.getByRole("button", { name: "Expand example.com" }).click();
+    toggle("example.com").click();
   });
   act(() => {
-    screen.getByRole("button", { name: /^grafana.example.com/ }).click();
+    row("grafana.example.com").click();
   });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
@@ -194,7 +217,7 @@ it("drops a disappeared hostname and cancels its chart before loading the All vi
   });
   expect(requestSignal?.aborted).toBe(true);
   expect(
-    screen.queryByRole("button", { name: /^grafana.example.com/ }),
+    screen.queryByRole("treeitem", { name: "grafana.example.com" }),
   ).toBeNull();
   expect(screen.getByRole("region", { name: "All tunnels" })).toBeDefined();
   expect(

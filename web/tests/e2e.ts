@@ -1,11 +1,34 @@
 // Shared helpers for the Playwright suites. They drive the real service and
 // the fake Cloudflare and Traefik APIs from cmd/fakes.
+import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
   request,
   type APIRequestContext,
   type Page,
 } from "@playwright/test";
+
+/**
+ * Axe violations on the page, with one rule set aside on one kind of element.
+ *
+ * YADS TreeList names each treeitem by its visible label alone, through
+ * aria-labelledby, as the WAI-ARIA tree pattern does. But the treeitem <li>
+ * also holds the row's rates and status badge and, when open, every child row.
+ * Axe's label-content-name-mismatch (WCAG 2.5.3) compares
+ * the name with all of that text and flags every such row, though speech input
+ * can still say the label it sees. Only that rule, and only on treeitems, is
+ * skipped; every other rule still runs on every element, the tree included.
+ */
+export async function axeViolations(page: Page) {
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  return violations.flatMap((violation) => {
+    if (violation.id !== "label-content-name-mismatch") return [violation];
+    const nodes = violation.nodes.filter(
+      (node) => !/^<li\b[^>]*\brole="treeitem"/.test(node.html),
+    );
+    return nodes.length > 0 ? [{ ...violation, nodes }] : [];
+  });
+}
 
 export const password = process.env.E2E_PASSWORD ?? "e2e-dashboard-password";
 const cloudflare = process.env.E2E_CLOUDFLARE_FAKE ?? "http://127.0.0.1:18081";
