@@ -152,14 +152,14 @@ it("filters and searches hostnames", async () => {
   setup();
   const user = userEvent.setup();
   const list = await screen.findByRole("region", { name: "Hostnames" });
-  expect(within(list).getAllByRole("listitem")).toHaveLength(6);
-  await user.click(screen.getByRole("button", { name: "Needs attention" }));
+  expect(within(list).getAllByTestId("hostname-row")).toHaveLength(6);
+  await user.click(screen.getByRole("radio", { name: "Needs attention" }));
   expect(
     within(list)
-      .getAllByRole("listitem")
+      .getAllByTestId("hostname-row")
       .map((li) => within(li).getByTestId("hostname").textContent),
   ).toEqual(["git.example.net", "nas.example.com"]);
-  await user.click(screen.getByRole("button", { name: "All" }));
+  await user.click(screen.getByRole("radio", { name: "All" }));
   await user.type(
     screen.getByRole("searchbox", { name: "Search hostnames" }),
     "nothing-matches",
@@ -176,7 +176,9 @@ it("turns a discovered hostname off and keeps the TLS default when unchanged", a
   );
   const dialog = await screen.findByRole("dialog");
   await user.click(
-    within(dialog).getByRole("switch", { name: "Publish through the tunnel" }),
+    within(dialog).getByRole("checkbox", {
+      name: "Publish through the tunnel",
+    }),
   );
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -270,16 +272,21 @@ it("removes a manual hostname only after confirmation", async () => {
   await user.click(
     await screen.findByRole("button", { name: "Remove nas.example.com" }),
   );
-  const dialog = await screen.findByRole("dialog");
+  const dialog = await screen.findByRole("alertdialog");
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    ),
+  );
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(writes()).toEqual([]);
   await user.click(
     screen.getByRole("button", { name: "Remove nas.example.com" }),
   );
   await user.click(
-    within(await screen.findByRole("dialog")).getByRole("button", {
-      name: "Remove",
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Remove nas.example.com",
     }),
   );
   await waitFor(() => expect(writes()).toHaveLength(1));
@@ -305,7 +312,7 @@ it("pauses, syncs and previews changes from the header", async () => {
     ["POST", "/sync", "csrf-test"],
   ]);
   await user.click(screen.getByRole("button", { name: "Preview changes" }));
-  const dialog = await screen.findByRole("dialog");
+  const dialog = await screen.findByRole("region", { name: "Pending changes" });
   expect(within(dialog).getAllByText("new.example.com").length).toBeGreaterThan(
     0,
   );
@@ -364,7 +371,7 @@ it("follows the YADS golden rules: semantic tokens only, no raw colors or theme 
   expect(css).not.toMatch(
     /#[a-f0-9]{3,8}\b|(?:oklch|hsl|rgb)a?\(|--[\w-]+\s*:|\.dark\b|@theme|:root|var\(--color-/i,
   );
-  expect(css).toMatch(/prefers-reduced-motion/);
+  expect(css).not.toMatch(/prefers-reduced-motion/);
   for (const file of readdirSync("src").filter((f) => f.endsWith(".tsx"))) {
     const source = readFileSync("src/" + file, "utf8");
     expect(source, file).not.toMatch(/\bdark:|style=\{\{|#[a-f0-9]{6}\b/i);
@@ -373,6 +380,7 @@ it("follows the YADS golden rules: semantic tokens only, no raw colors or theme 
     );
   }
   const theme = readFileSync("yads/styles/theme.css", "utf8");
+  expect(theme).toMatch(/prefers-reduced-motion/);
   expect(theme).toContain("@theme");
 });
 
@@ -492,7 +500,7 @@ it("shows a hostname as live only once Cloudflare has its route", async () => {
   setup({ state: s });
   const list = await screen.findByRole("region", { name: "Hostnames" });
   const row = (name: string) =>
-    within(list).getByText(name).closest("li") as HTMLElement;
+    within(list).getByText(name).closest("tr") as HTMLElement;
   expect(
     within(row("new.example.com")).getByText("Waiting to publish"),
   ).toBeDefined();
@@ -501,9 +509,7 @@ it("shows a hostname as live only once Cloudflare has its route", async () => {
   ).toBeDefined();
   expect(within(row("old.example.com")).getByText("Removing")).toBeDefined();
   expect(
-    within(row("mixed.example.com")).getByText(
-      "Pangolin middleware on some paths",
-    ),
+    within(row("mixed.example.com")).getByText("Partial middleware"),
   ).toBeDefined();
   expect(
     within(row("badger.example.com")).getByText("Pangolin middleware"),
@@ -514,13 +520,13 @@ it("shows a hostname as live only once Cloudflare has its route", async () => {
   ).toBeDefined();
   await userEvent
     .setup()
-    .click(screen.getByRole("button", { name: "Needs attention" }));
-  expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    .click(screen.getByRole("radio", { name: "Needs attention" }));
+  expect(within(list).getAllByTestId("hostname-row")).toHaveLength(1);
   await userEvent
     .setup()
-    .click(screen.getByRole("button", { name: "Dashboard" }));
+    .click(screen.getByRole("link", { name: "Dashboard" }));
   expect(
-    await screen.findByRole("img", { name: "2 of 5 hostnames published" }),
+    await screen.findByRole("meter", { name: "2 of 5 hostnames published" }),
   ).toBeDefined();
 });
 
@@ -529,12 +535,8 @@ it("says when syncs only record what they would do", async () => {
   s.settings.dryRun = true;
   s.settings.maxRemovePercent = 0;
   setup({ state: s });
-  expect(
-    await screen.findByText("Dry run: Cloudflare is not changed"),
-  ).toBeDefined();
-  await userEvent
-    .setup()
-    .click(screen.getByRole("button", { name: "Settings" }));
+  expect(await screen.findByText("Dry run is active")).toBeDefined();
+  await userEvent.setup().click(screen.getByRole("link", { name: "Settings" }));
   expect(await screen.findByText("DRY_RUN")).toBeDefined();
   expect(screen.getByText("SYNC_MAX_REMOVE_PERCENT")).toBeDefined();
   expect(screen.getByText("Off")).toBeDefined();
@@ -558,7 +560,7 @@ it("aborts a pending preview and never shows its late answer over Services", asy
   expect(screen.getByRole("button", { name: "Checking…" })).toBeDefined();
   const pending = calls.find((c) => c.path === "/plan")?.signal;
   expect(pending?.aborted).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Services" }));
+  await user.click(screen.getByRole("link", { name: "Services" }));
   expect(pending?.aborted).toBe(true);
   await act(async () => {
     release?.(Response.json({ ingressChanged: false, dns: [] }));
@@ -796,13 +798,13 @@ it("shows an Access verification issue without counting the host as published", 
   ];
   setup({ state });
   const user = userEvent.setup();
-  expect(await screen.findByText("Cloudflare Access unverified")).toBeDefined();
+  expect(await screen.findByText("Access unverified")).toBeDefined();
   expect(
     screen.getByText("Cloudflare verification is unavailable."),
   ).toBeDefined();
-  await user.click(screen.getByRole("button", { name: "Published" }));
+  await user.click(screen.getByRole("radio", { name: "Published" }));
   expect(screen.queryByText("managed.example.com")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Needs attention" }));
+  await user.click(screen.getByRole("radio", { name: "Needs attention" }));
   expect(screen.getByText("managed.example.com")).toBeDefined();
 });
 
@@ -817,7 +819,7 @@ it("shows a cached manager release without changing a deployment", async () => {
     },
   });
   const user = userEvent.setup();
-  const link = await screen.findByRole("link", { name: "View release notes" });
+  const link = await screen.findByRole("link", { name: /View release notes/ });
   expect(link.getAttribute("href")).toBe(release.url);
   expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   expect(screen.getByText("Manager update available: 2.10.0")).toBeDefined();
@@ -825,7 +827,7 @@ it("shows a cached manager release without changing a deployment", async () => {
     screen.getByRole("button", { name: "Dismiss manager update" }),
   );
   expect(screen.queryByText("Manager update available: 2.10.0")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(screen.getByRole("link", { name: "Settings" }));
   expect(
     await screen.findByRole("heading", { name: "Settings", level: 1 }),
   ).toBeDefined();
@@ -854,9 +856,7 @@ it("lets a profile-only installation recover from a catalogue error without unsc
   expect(
     await screen.findByText("No tunnel profile is configured."),
   ).toBeDefined();
-  await user.click(
-    screen.getByRole("button", { name: "Open tunnel settings" }),
-  );
+  await user.click(screen.getByRole("link", { name: "Open tunnel settings" }));
   expect(
     await screen.findByRole("button", { name: "Add tunnel profile" }),
   ).toBeDefined();

@@ -137,9 +137,9 @@ test("publishes Pangolin's routers, replaces existing records and removes stale 
   await expect(hostRow(page, "docs.example.com")).toContainText(
     "Router disabled",
   );
-  await page.getByRole("button", { name: "Needs attention" }).click();
+  await page.getByRole("radio", { name: "Needs attention" }).click();
   await expect(
-    page.getByRole("region", { name: "Hostnames" }).getByRole("listitem"),
+    page.getByRole("region", { name: "Hostnames" }).getByTestId("hostname-row"),
   ).toHaveCount(1);
 });
 
@@ -151,7 +151,7 @@ test("turns a hostname off and back on", async ({ page }) => {
     .click();
   const dialog = page.getByRole("dialog");
   await dialog
-    .getByRole("switch", { name: "Publish through the tunnel" })
+    .getByRole("checkbox", { name: "Publish through the tunnel" })
     .click();
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toBeHidden();
@@ -200,10 +200,11 @@ test("adds and removes a hostname by hand", async ({ page }) => {
   await hostRow(page, "nas.example.com")
     .getByRole("button", { name: "Remove nas.example.com" })
     .click();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "Remove" })
-    .click();
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.mouse.click(5, 5);
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Remove nas.example.com" }).click();
   await expect(hostRow(page, "nas.example.com")).toHaveCount(0);
   await expect.poll(hostnames).not.toContain("nas.example.com");
   await expect.poll(() => recordFor("nas.example.com")).toBeUndefined();
@@ -247,9 +248,9 @@ test("pauses syncing, previews the pending change, then applies it on resume", a
 
   await open(page, "Activity");
   await page.getByRole("button", { name: "Preview changes" }).click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("region", { name: "Pending changes" });
   await expect(dialog.getByText(host).first()).toBeVisible();
-  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "Close preview" }).click();
   await expect(dialog).toBeHidden();
 
   await page.getByRole("button", { name: "Resume", exact: true }).click();
@@ -260,14 +261,16 @@ test("pauses syncing, previews the pending change, then applies it on resume", a
   // Identify this test's own successful apply, not an earlier test's run.
   // A scheduled router poll can win the race with the queued settings trigger.
   const applied = page
-    .getByRole("list", { name: "Sync history" })
-    .locator("li.panel")
+    .getByTestId("sync-history")
+    .getByTestId("sync-run")
     .filter({ hasText: host });
   await expect(applied).toHaveCount(1);
-  await expect(applied.locator("summary")).toContainText(
+  await expect(applied.getByTestId("sync-run-trigger")).toContainText(
     /Settings changed|Routers changed/,
   );
-  await expect(applied.locator("summary")).toContainText("Applied");
+  await expect(applied.getByTestId("sync-run-trigger")).toContainText(
+    "Applied",
+  );
 
   await page.getByRole("button", { name: "Sync now" }).click();
   await expect(page.getByText(/already in sync|Sync finished/)).toBeVisible();
@@ -471,9 +474,9 @@ test("scopes services and previews to the selected tunnel and requires explicit 
   await open(page, "Activity");
   await page.getByRole("button", { name: "Preview changes" }).click();
   await expect(
-    modal.getByRole("heading", { name: "Pending changes" }),
+    page.getByRole("heading", { name: "Pending changes" }),
   ).toBeVisible();
-  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Close preview" }).click();
 
   await open(page, "Settings");
   const profileCard = page.getByRole("article").filter({
@@ -533,10 +536,98 @@ test("shows a verified manager image update from the cached endpoint", async ({
   await signIn(page);
   await expect(page.getByText(title)).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "View release notes" }),
+    page.getByRole("link", { name: /View release notes/ }),
   ).toHaveAttribute("href", releaseURL);
   await page.getByRole("button", { name: "Dismiss manager update" }).click();
   await expect(page.getByText(title)).toHaveCount(0);
   await open(page, "Settings");
   await expect(page.getByText(title)).toHaveCount(0);
+});
+
+test("YADS navigation, reflow, and deferred hostname controls", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await signIn(page);
+  const captures = process.env.PCT_YADS_SCREENSHOTS === "1";
+  const widths = captures ? [1366, 390, 320] : [320];
+  const themes = ["dark", "light"] as const;
+  for (const theme of themes) {
+    const toggle = page.getByRole("button", {
+      name: "Switch to " + theme + " mode",
+    });
+    if (await toggle.isVisible()) await toggle.click();
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: width > 1000 ? 850 : 844 });
+      for (const tab of [
+        "Dashboard",
+        "Services",
+        "Activity",
+        "Settings",
+      ] as const) {
+        await open(page, tab);
+        const navLink = page
+          .getByRole("navigation", { name: "Dashboard" })
+          .getByRole("link", { name: tab });
+        await expect(navLink).toHaveAttribute("aria-current", "page");
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        if (width === 320) {
+          expect(
+            (await new AxeBuilder({ page }).analyze()).violations,
+            theme + " " + tab,
+          ).toEqual([]);
+        }
+        if (captures) {
+          await page.screenshot({
+            path: testInfo.outputPath(
+              theme + "-" + width + "-" + tab.toLowerCase() + ".png",
+            ),
+            fullPage: true,
+            animations: "disabled",
+          });
+        }
+      }
+      await open(page, "Services");
+      await expect(
+        page.getByRole("columnheader", { name: "Hostname" }),
+      ).toHaveCount(1);
+      const filter = page.getByRole("radio", { name: "All", exact: true });
+      const group = page.getByRole("radiogroup", { name: "Filter hostnames" });
+      const track = await group.boundingBox();
+      const last = await group
+        .getByRole("radio", { name: "Needs attention" })
+        .boundingBox();
+      expect(
+        track && last && last.y + last.height <= track.y + track.height,
+      ).toBe(true);
+      await filter.focus();
+      await page.keyboard.press("ArrowRight");
+      await expect(
+        page.getByRole("radio", { name: "Published", exact: true }),
+      ).toBeChecked();
+      await filter.click();
+      await page
+        .getByRole("button", { name: "Edit grafana.example.com" })
+        .click();
+      const dialog = page.getByRole("dialog");
+      await expect(
+        dialog.getByRole("checkbox", { name: "Publish through the tunnel" }),
+      ).toBeChecked();
+      if (width === 320) {
+        expect(
+          (await new AxeBuilder({ page }).analyze()).violations,
+          theme + " edit dialog",
+        ).toEqual([]);
+      }
+      if (captures) {
+        await page.screenshot({
+          path: testInfo.outputPath(theme + "-" + width + "-edit-hostname.png"),
+          animations: "disabled",
+        });
+      }
+      await page.keyboard.press("Escape");
+    }
+  }
 });

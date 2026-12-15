@@ -38,8 +38,16 @@ import {
   Form,
   TextField,
   StatusBadge,
+  Icon as Glyph,
+  Heading,
+  LoadingPanel,
+  Text,
 } from "./ui";
-import { Overview, ProjectLinks, Footer } from "./Overview";
+import { AlertDialog } from "../yads/components/AlertDialog";
+import { Link } from "../yads/components/Link";
+import { Toast } from "../yads/components/Toast";
+import { focusRing } from "../yads/lib/focus";
+import { Overview, ProjectLinks } from "./Overview";
 import { Services } from "./Services";
 import { Traffic } from "./Traffic";
 import { Activity } from "./Activity";
@@ -77,15 +85,17 @@ export function App() {
       <main className="gate">
         <Banner
           type="danger"
-          title={error}
+          title="Couldn’t connect to the dashboard"
           action={<Button onClick={() => location.reload()}>Retry</Button>}
-        />
+        >
+          {error}
+        </Banner>
       </main>
     );
   if (!session)
     return (
-      <main className="gate" role="status">
-        Connecting…
+      <main className="gate">
+        <LoadingPanel label="Connecting…" />
       </main>
     );
   if (!session.authenticated) return <SignIn done={setSession} />;
@@ -109,10 +119,10 @@ export function SignIn({ done }: { done: (s: Session) => void }) {
     <main className="gate">
       <div className="login stack">
         <Brand />
-        <h1>Sign in</h1>
-        <p className="subtle">
+        <Heading level={1}>Sign in</Heading>
+        <Text color="subtle">
           Enter the dashboard password set in DASHBOARD_PASSWORD.
-        </p>
+        </Text>
         <Form
           submit="Sign in"
           action={async (data) =>
@@ -141,17 +151,31 @@ const tabs = {
   Settings: SettingsIcon,
 };
 export type Page = keyof typeof tabs;
-type Modal = { id: number; title: string; content: ReactNode };
+type Modal = {
+  id: number;
+  title: string;
+  content: ReactNode;
+  description?: ReactNode;
+};
 
 export type Ui = {
   api: Api;
   state: State;
   updates?: Updates;
+  dashboardIssue?: string;
+  dismissDashboardIssue?: () => void;
   refresh: () => Promise<void>;
   show: (title: string, content: ReactNode) => void;
   showScoped: (title: string, render: (close: () => void) => ReactNode) => void;
+  confirm: (
+    title: string,
+    description: ReactNode,
+    render: (
+      close: () => void,
+      cancelRef: React.Ref<HTMLButtonElement>,
+    ) => ReactNode,
+  ) => void;
   close: () => void;
-  navigate: (page: Page) => void;
   readOnly?: boolean;
   managedProfile?: boolean;
 };
@@ -161,8 +185,11 @@ const REQUEST_LIMIT = 15000;
 const timedOut = new Error("timed out");
 
 function initialPage(): Page {
-  const hash = location.hash.slice(1);
-  return Object.hasOwn(tabs, hash) ? (hash as Page) : "Dashboard";
+  const name =
+    location.hash.slice(1) ||
+    new URLSearchParams(location.search).get("view") ||
+    "";
+  return Object.hasOwn(tabs, name) ? (name as Page) : "Dashboard";
 }
 
 function ProfileDashboard({
@@ -214,33 +241,38 @@ function ProfileDashboard({
         {error ? (
           <Banner
             type="danger"
-            title={error}
+            title="Couldn’t load tunnel profiles"
             action={
               <Button appearance="secondary" onClick={() => void reload()}>
                 Retry loading tunnels
               </Button>
             }
-          />
+          >
+            {error}
+          </Banner>
         ) : (
-          <p role="status">Loading tunnel profiles…</p>
+          <LoadingPanel label="Loading tunnel profiles…" />
         )}
       </main>
     );
   }
 
   return (
-    <Dashboard
-      key={profile ? profile.id + ":" + String(profile.active) : "no-profile"}
-      api={scopedApi}
-      session={session}
-      logout={logout}
-      profileId={profile?.id}
-      canWrite={profile?.active === true}
-      profiles={catalogue}
-      reloadProfiles={reload}
-      onSelectProfile={setPreferred}
-      managementApi={api}
-    />
+    <Toast.Provider>
+      <Dashboard
+        key={profile ? profile.id + ":" + String(profile.active) : "no-profile"}
+        api={scopedApi}
+        session={session}
+        logout={logout}
+        profileId={profile?.id}
+        canWrite={profile?.active === true}
+        profiles={catalogue}
+        reloadProfiles={reload}
+        onSelectProfile={setPreferred}
+        managementApi={api}
+      />
+      <Toast.Viewport />
+    </Toast.Provider>
   );
 }
 
@@ -273,14 +305,21 @@ function Dashboard({
   const [modal, setModal] = useState<Modal>();
   const modalId = useRef(0);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const toast = Toast.useToast();
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [dark, setDark] = useState(() => readTheme() === "dark");
   const inflight = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
-    history.replaceState(null, "", "#" + page);
-  }, [page]);
+    const navigate = () => setPage(initialPage());
+    window.addEventListener("hashchange", navigate);
+    window.addEventListener("popstate", navigate);
+    return () => {
+      window.removeEventListener("hashchange", navigate);
+      window.removeEventListener("popstate", navigate);
+    };
+  }, []);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     saveTheme(dark ? "dark" : "light");
@@ -331,11 +370,21 @@ function Dashboard({
     api,
     state,
     updates,
+    dashboardIssue: error || undefined,
+    dismissDashboardIssue: () => setError(""),
     refresh,
     show: (title, content) => showScoped(title, () => content),
     showScoped,
+    confirm: (title, description, render) => {
+      const id = ++modalId.current;
+      setModal({
+        id,
+        title,
+        description,
+        content: render(() => closeModal(id), cancelRef),
+      });
+    },
     close,
-    navigate: setPage,
     readOnly: !canWrite,
     managedProfile: !!profileId && profileId !== "default",
   };
@@ -344,10 +393,15 @@ function Dashboard({
   async function act(action: () => Promise<string>) {
     if (busy) return;
     setBusy(true);
-    setNotice("");
     setError("");
     try {
-      setNotice(await action());
+      const message = await action();
+      const failed = message === "Sync finished with errors. See Activity.";
+      toast.add({
+        type: failed ? "danger" : "success",
+        title: failed ? "Sync needs attention" : message,
+        description: failed ? message : undefined,
+      });
       await refresh();
     } catch (e) {
       setError(errorText(e));
@@ -359,7 +413,6 @@ function Dashboard({
   async function signOut() {
     if (busy) return;
     setBusy(true);
-    setNotice("");
     setError("");
     try {
       await logout(); // on success this page goes away
@@ -374,6 +427,16 @@ function Dashboard({
   return (
     <>
       <div className={collapsed ? "shell collapsed" : "shell"}>
+        <a
+          href={"#" + page}
+          className={["dashboard-skip", ...focusRing].join(" ")}
+          onClick={(event) => {
+            event.preventDefault();
+            document.getElementById(page)?.focus();
+          }}
+        >
+          Skip to content
+        </a>
         <aside>
           <div className="bar rail-head">
             <Brand />
@@ -390,38 +453,59 @@ function Dashboard({
             {(Object.keys(tabs) as Page[]).map((name) => {
               const Icon = tabs[name];
               return (
-                <button
+                <a
                   key={name}
-                  type="button"
+                  className={focusRing.join(" ")}
+                  href={"?view=" + name + "#" + name}
+                  onClick={(event) => {
+                    if (
+                      event.button !== 0 ||
+                      event.altKey ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey
+                    )
+                      return;
+                    event.preventDefault();
+                    if (page !== name || location.hash !== "#" + name) {
+                      window.history.pushState(
+                        null,
+                        "",
+                        event.currentTarget.href,
+                      );
+                      setPage(name);
+                    }
+                  }}
                   aria-label={name}
                   title={name}
                   aria-current={page === name ? "page" : undefined}
-                  onClick={() => setPage(name)}
                 >
-                  <Icon size={16} />
+                  <Glyph icon={Icon} size="small" />
                   <span>{name}</span>
-                </button>
+                </a>
               );
             })}
           </nav>
           <div className="rail-bottom">
-            <p className="subtle">Project</p>
-            <ProjectLinks sidebar />
+            <Text color="subtle" size="sm">
+              Project · {session.version}
+            </Text>
+            <ProjectLinks />
           </div>
           <button
             type="button"
-            className="mode"
+            className={["mode", ...focusRing].join(" ")}
             aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
             onClick={() => setDark(!dark)}
           >
-            {dark ? <Sun size={16} /> : <Moon size={16} />}
+            <Glyph icon={dark ? Sun : Moon} size="small" />
             <span>{dark ? "Light mode" : "Dark mode"}</span>
           </button>
         </aside>
         <div className="workspace">
           <header className="bar">
             <div className="line">
-              <h1>{page}</h1>
+              <Heading level={1}>{page}</Heading>
               {!isTraffic && profiles && profileId && !canWrite && (
                 <StatusBadge tone="wait">Inactive profile</StatusBadge>
               )}
@@ -496,21 +580,15 @@ function Dashboard({
               )}
             </div>
           </header>
-          <main className="stack">
-            <ManagerUpdate release={updates?.manager} />
-            {!isTraffic && error && (
+          <main id={page} className="stack" tabIndex={-1}>
+            {error && (page !== "Dashboard" || !ui) && (
               <Banner
                 type="danger"
-                title={error}
+                title="Couldn’t complete the dashboard request"
                 onDismiss={() => setError("")}
-              />
-            )}
-            {!isTraffic && notice && (
-              <Banner
-                type="success"
-                title={notice}
-                onDismiss={() => setNotice("")}
-              />
+              >
+                {error}
+              </Banner>
             )}
             {page === "Settings" && profiles && (
               <Profiles
@@ -520,24 +598,21 @@ function Dashboard({
                 show={showScoped}
               />
             )}
-            {profileId && !canWrite && page !== "Settings" && !isTraffic && (
-              <Banner
-                type="info"
-                title="This profile is inactive. Preview changes in Activity, then activate it from Settings when ready."
-              />
-            )}
-            {!profileId && profiles && page !== "Settings" && (
+            {profileId &&
+              !canWrite &&
+              !isTraffic &&
+              page !== "Settings" &&
+              (page !== "Dashboard" || !ui) && (
+                <Banner
+                  type="info"
+                  title="This profile is inactive. Preview changes in Activity, then activate it from Settings when ready."
+                />
+              )}
+            {!profileId && profiles && !isTraffic && page !== "Settings" && (
               <Banner
                 type="info"
                 title="No tunnel profile is configured."
-                action={
-                  <Button
-                    appearance="secondary"
-                    onClick={() => setPage("Settings")}
-                  >
-                    Open tunnel settings
-                  </Button>
-                }
+                action={<Link href="#Settings">Open tunnel settings</Link>}
               />
             )}
             {isTraffic ? (
@@ -545,31 +620,49 @@ function Dashboard({
             ) : ui ? (
               <Page page={page} ui={ui} />
             ) : (
-              !error &&
-              (!profiles || !!profileId) && <p role="status">Loading…</p>
+              !error && (!profiles || !!profileId) && <LoadingPanel />
             )}
+            <ManagerUpdate release={updates?.manager} />
           </main>
-          <Footer version={session.version} />
         </div>
       </div>
-      {modal && (
-        <Dialog
-          key={modal.id}
-          open
-          disablePointerDismissal
-          onOpenChange={(open) => {
-            if (!open) closeModal(modal.id);
-          }}
-        >
-          <Dialog.Popup>
-            <div className="bar">
-              <Dialog.Title>{modal.title}</Dialog.Title>
-              <Dialog.Close />
-            </div>
-            <Dialog.Body>{modal.content}</Dialog.Body>
-          </Dialog.Popup>
-        </Dialog>
-      )}
+      {modal &&
+        (modal.description ? (
+          <AlertDialog
+            key={modal.id}
+            open
+            onOpenChange={(open) => {
+              if (!open) closeModal(modal.id);
+            }}
+          >
+            <AlertDialog.Popup initialFocus={cancelRef}>
+              <AlertDialog.Title>{modal.title}</AlertDialog.Title>
+              <AlertDialog.Body>
+                <AlertDialog.Description>
+                  {modal.description}
+                </AlertDialog.Description>
+                {modal.content}
+              </AlertDialog.Body>
+            </AlertDialog.Popup>
+          </AlertDialog>
+        ) : (
+          <Dialog
+            key={modal.id}
+            open
+            disablePointerDismissal
+            onOpenChange={(open) => {
+              if (!open) closeModal(modal.id);
+            }}
+          >
+            <Dialog.Popup>
+              <div className="bar">
+                <Dialog.Title>{modal.title}</Dialog.Title>
+                <Dialog.Close />
+              </div>
+              <Dialog.Body>{modal.content}</Dialog.Body>
+            </Dialog.Popup>
+          </Dialog>
+        ))}
     </>
   );
 }

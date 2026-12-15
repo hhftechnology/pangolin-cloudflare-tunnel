@@ -25,7 +25,7 @@ test("traffic dashboard reads all profiles, changes scope and time window, and i
   await signIn(page);
   const traffic = page
     .getByRole("navigation", { name: "Dashboard" })
-    .getByRole("button", { name: "Traffic" });
+    .getByRole("link", { name: "Traffic" });
   await traffic.focus();
   await page.keyboard.press("Enter");
   await expect(
@@ -86,7 +86,7 @@ if (process.env.TRAFFIC_SCREENSHOTS === "1" && !process.env.CI) {
       await signIn(page);
       await page
         .getByRole("navigation", { name: "Dashboard" })
-        .getByRole("button", { name: "Traffic" })
+        .getByRole("link", { name: "Traffic" })
         .click();
       await expect(
         page.getByRole("img", {

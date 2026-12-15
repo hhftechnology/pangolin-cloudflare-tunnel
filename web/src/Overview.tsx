@@ -1,5 +1,4 @@
 import {
-  ArrowUpRight,
   BookOpen,
   CircleCheck,
   CircleX,
@@ -7,7 +6,6 @@ import {
   FolderGit2,
   Globe,
   History,
-  Info,
   MessagesSquare,
   Radio,
   Route,
@@ -16,7 +14,18 @@ import type { Run } from "./api";
 import type { Ui } from "./App";
 import { CloudflaredUpdates } from "./CloudflaredUpdates";
 import { counts, triggerLabel } from "./hosts";
-import { ago, Banner, Brand, plural, StatusBadge, when } from "./ui";
+import { Link } from "../yads/components/Link";
+import { Metric } from "../yads/components/Metric/Metric";
+import {
+  ago,
+  Banner,
+  Heading,
+  Icon,
+  plural,
+  StatusBadge,
+  Text,
+  when,
+} from "./ui";
 
 const repo = "https://github.com/hhftechnology/pangolin-cloudflare-tunnel";
 const links = [
@@ -25,35 +34,18 @@ const links = [
   ["Community forum", "https://forum.hhf.technology", MessagesSquare],
 ] as const;
 
-export function ProjectLinks({ sidebar = false }: { sidebar?: boolean }) {
+export function ProjectLinks() {
   return (
     <div className="project-links">
-      {links.map(([label, href, Icon]) => (
-        <a key={label} href={href} target="_blank" rel="noopener noreferrer">
-          {sidebar && <Icon size={16} />}
-          {label}
-          <ArrowUpRight size={14} />
-        </a>
+      {links.map(([label, href, glyph]) => (
+        <Link key={label} href={href} external>
+          <span className="line tight">
+            <Icon icon={glyph} />
+            {label}
+          </span>
+        </Link>
       ))}
     </div>
-  );
-}
-
-export function Footer({ version }: { version: string }) {
-  return (
-    <footer className="panel summary">
-      <h2 className="line">
-        <Info size={16} />
-        Project
-      </h2>
-      <div className="bar">
-        <div className="line">
-          <Brand />
-          <code className="subtle">{version}</code>
-        </div>
-        <ProjectLinks />
-      </div>
-    </footer>
   );
 }
 
@@ -74,35 +66,8 @@ export const runLabel: Record<Run["result"], string> = {
   "dry-run": "Dry run",
 };
 
-function Ring({ percent, label }: { percent: number; label: string }) {
-  return (
-    <div className="health-ring" role="img" aria-label={label}>
-      <svg
-        viewBox="0 0 100 100"
-        aria-hidden="true"
-        fill="none"
-        strokeWidth="12"
-      >
-        <circle cx="50" cy="50" r="42" stroke="currentColor" />
-        <circle
-          className="good"
-          cx="50"
-          cy="50"
-          r="42"
-          pathLength="100"
-          stroke="currentColor"
-          strokeDasharray={percent + " 100"}
-        />
-      </svg>
-      <strong>
-        {Number.isFinite(percent) ? Math.round(percent) + "%" : "–"}
-      </strong>
-    </div>
-  );
-}
-
 export function Overview({ ui }: { ui: Ui }) {
-  const { state, navigate } = ui;
+  const { state } = ui;
   const { status, settings } = state;
   const c = counts(status.hosts);
   const tunnel = status.tunnel;
@@ -112,62 +77,112 @@ export function Overview({ ui }: { ui: Ui }) {
   const sourceName =
     settings.routerSource === "pangolin" ? "Pangolin" : "Traefik";
 
+  const warnings = [...new Set(status.warnings)];
+  const held = last?.result === "held";
+  const alerts: { title: string; details: string; danger?: boolean }[] = [];
+  if (ui.dashboardIssue)
+    alerts.push({
+      title: "Couldn’t complete the dashboard request",
+      details: ui.dashboardIssue,
+      danger: true,
+    });
+  if (status.lastPollError)
+    alerts.push({
+      title: sourceName + " cannot be read",
+      details:
+        status.lastPollError +
+        ". Cloudflare is left as it is until the routers can be read again.",
+      danger: true,
+    });
+  if (held)
+    alerts.push({
+      title: "Sync held back",
+      details:
+        last.error ||
+        "Automatic sync is held by the hostname removal limit (SYNC_MAX_REMOVE_PERCENT). Review Activity before applying changes.",
+    });
+  if (status.tunnelError)
+    alerts.push({
+      title: "Tunnel status unavailable",
+      details: status.tunnelError,
+    });
+  if (settings.dryRun)
+    alerts.push({
+      title: "Dry run is active",
+      details: "Cloudflare is not changed. Set DRY_RUN=false to apply changes.",
+    });
+  if (!settings.persistent)
+    alerts.push({
+      title: "Settings are not saved to disk",
+      details:
+        "The data directory is not writable. Mount a writable volume at /data to keep settings and history.",
+    });
+  if (ui.readOnly)
+    alerts.push({
+      title: "Profile is inactive",
+      details:
+        "Preview changes in Activity, then activate the profile in Settings.",
+    });
+  for (const details of warnings) {
+    if (held && /SYNC_MAX_REMOVE_PERCENT/i.test(details)) {
+      const heldAlert = alerts.find((a) => a.title === "Sync held back");
+      if (heldAlert && last.error !== details) heldAlert.details = details;
+    } else alerts.push({ title: "Review sync warnings", details });
+  }
+  const [first, ...others] = alerts;
+
   return (
     <>
-      {status.lastPollError && (
-        <Banner type="danger" title={sourceName + " cannot be read"}>
-          {status.lastPollError}. Cloudflare is left as it is until the routers
-          can be read again.
+      {first && (
+        <Banner
+          type={first.danger ? "danger" : "warning"}
+          title={first.title}
+          onDismiss={ui.dashboardIssue ? ui.dismissDashboardIssue : undefined}
+        >
+          <Text render={<div />}>{first.details}</Text>
+          {others.length > 0 && (
+            <ul className="changes">
+              {others.map((alert) => (
+                <li key={alert.title + alert.details}>{alert.details}</li>
+              ))}
+            </ul>
+          )}
         </Banner>
       )}
-      {status.tunnelError && (
-        <Banner type="warning" title="Tunnel status unavailable">
-          {status.tunnelError}
-        </Banner>
-      )}
-      {settings.dryRun && (
-        <Banner type="warning" title="Dry run: Cloudflare is not changed">
-          Syncs only record what they would do. Set DRY_RUN=false to apply
-          changes.
-        </Banner>
-      )}
-      {!settings.persistent && (
-        <Banner type="warning" title="Settings are not saved to disk">
-          The data directory is not writable, so hostname settings and history
-          are lost on restart. Mount a writable volume at {"/data"}.
-        </Banner>
-      )}
-      {status.warnings.map((w) => (
-        <Banner key={w} type="warning" title={w} />
-      ))}
 
-      <section aria-label="Summary">
-        <dl className="totals counts">
-          <div>
-            <dt className="line tight">
-              <Globe size={14} /> Hostnames found
-            </dt>
-            <dd>{c.total}</dd>
-          </div>
-          <div>
-            <dt className="line tight">
-              <CircleCheck size={14} /> Published
-            </dt>
-            <dd>{c.published}</dd>
-          </div>
-          <div>
-            <dt className="line tight">
-              <CircleX size={14} /> Need attention
-            </dt>
-            <dd>{c.attention}</dd>
-          </div>
-          <div>
-            <dt className="line tight">
-              <Route size={14} /> {sourceName} routers
-            </dt>
-            <dd>{status.routers}</dd>
-          </div>
-        </dl>
+      <section className="totals counts" aria-label="Summary">
+        <Metric
+          label={
+            <span className="line tight">
+              <Icon icon={Globe} size="small" /> Hostnames found
+            </span>
+          }
+          value={c.total}
+        />
+        <Metric
+          label={
+            <span className="line tight">
+              <Icon icon={CircleCheck} size="small" /> Published
+            </span>
+          }
+          value={c.published}
+        />
+        <Metric
+          label={
+            <span className="line tight">
+              <Icon icon={CircleX} size="small" /> Need attention
+            </span>
+          }
+          value={c.attention}
+        />
+        <Metric
+          label={
+            <span className="line tight">
+              <Icon icon={Route} size="small" /> {sourceName} routers
+            </span>
+          }
+          value={status.routers}
+        />
       </section>
 
       <section className="metrics" aria-label="Health">
@@ -191,16 +206,11 @@ export function Overview({ ui }: { ui: Ui }) {
             )}
           </div>
           <div className="line chart">
-            <Ring
-              percent={Math.min(connections.length, 4) * 25}
-              label={plural(connections.length, "connection")}
-            />
+            <Metric label="Connections" value={connections.length} />
             <ul className="legend">
               <li>
-                <Radio /> {tunnel?.name ?? settings.tunnelId}
-              </li>
-              <li>
-                Connections <strong>{connections.length}</strong>
+                <Icon icon={Radio} size="small" />{" "}
+                {tunnel?.name ?? settings.tunnelId}
               </li>
               <li>
                 Edge{" "}
@@ -221,26 +231,27 @@ export function Overview({ ui }: { ui: Ui }) {
         <div className="panel metric">
           <div className="bar">
             <strong>Hostnames</strong>
-            <button
-              type="button"
-              className="jump"
-              onClick={() => navigate("Services")}
-            >
-              View services
-            </button>
+            <Link href="#Services">View services</Link>
           </div>
-          <div className="line chart">
-            <Ring
-              percent={c.total ? (c.published * 100) / c.total : NaN}
-              label={c.published + " of " + c.total + " hostnames published"}
-            />
+          <div className="stack tight-stack chart">
+            {c.total > 0 && (
+              <meter
+                className="published-meter"
+                min={0}
+                max={c.total}
+                value={c.published}
+                aria-label={
+                  c.published + " of " + c.total + " hostnames published"
+                }
+              />
+            )}
             <ul className="legend">
               <li>
-                <CircleCheck className="good" /> Published{" "}
+                <Icon icon={CircleCheck} size="small" /> Published{" "}
                 <strong>{c.published}</strong>
               </li>
               <li>
-                <CircleMinus className="warn" /> Not published{" "}
+                <Icon icon={CircleMinus} size="small" /> Not published{" "}
                 <strong>{c.unpublished}</strong>
               </li>
             </ul>
@@ -254,6 +265,8 @@ export function Overview({ ui }: { ui: Ui }) {
               <StatusBadge tone="wait">Paused</StatusBadge>
             ) : status.lastPollError ? (
               <StatusBadge tone="bad">Blocked</StatusBadge>
+            ) : held ? (
+              <StatusBadge tone="wait">Held back</StatusBadge>
             ) : (
               <StatusBadge tone="good">Watching</StatusBadge>
             )}
@@ -290,31 +303,27 @@ export function Overview({ ui }: { ui: Ui }) {
       />
       <section className="panel" aria-labelledby="recent">
         <div className="bar panel-head">
-          <h2 id="recent" className="line">
-            <History size={16} /> Recent changes
-          </h2>
-          <button
-            type="button"
-            className="jump"
-            onClick={() => navigate("Activity")}
-          >
-            View activity
-          </button>
+          <Heading level={2} id="recent" className="line">
+            <Icon icon={History} /> Recent changes
+          </Heading>
+          <Link href="#Activity">View activity</Link>
         </div>
         {last ? (
           <ul>
             {(state.history ?? []).slice(0, 5).map((run) => (
               <li key={run.id} className="row bar">
                 <div>
-                  <strong>{runLabel[run.result]}</strong>
-                  <p className="subtle">
+                  <Text weight="semibold">
+                    {triggerLabel[run.trigger] ?? run.trigger}
+                  </Text>
+                  <Text color="subtle">
                     {when(run.startedAt)} ·{" "}
                     {plural(run.operations?.length ?? 0, "change")} ·{" "}
                     {plural(run.published, "hostname")} published
-                  </p>
+                  </Text>
                 </div>
                 <StatusBadge tone={runTone(run.result)}>
-                  {triggerLabel[run.trigger] ?? run.trigger}
+                  {runLabel[run.result]}
                 </StatusBadge>
               </li>
             ))}

@@ -5,21 +5,6 @@
     font: var(--text-base)/var(--text-base--line-height) var(--font-sans);
     overflow-wrap: anywhere;
   }
-  h1,
-  h2 {
-    color: var(--content-emphasized);
-    font-weight: 600;
-  }
-  h1 {
-    font-size: var(--text-2xl);
-    line-height: var(--text-2xl--line-height);
-    letter-spacing: -0.04em;
-  }
-  h2 {
-    font-size: var(--text-lg);
-    line-height: var(--text-lg--line-height);
-    letter-spacing: -0.02em;
-  }
   strong {
     font-weight: 600;
   }
@@ -36,10 +21,6 @@
   a {
     text-decoration: underline;
     text-underline-offset: 0.2em;
-  }
-  a:focus-visible {
-    outline: 2px solid var(--focus-focus-outer-border);
-    outline-offset: 2px;
   }
   svg {
     flex-shrink: 0;
@@ -198,7 +179,7 @@
 }
 @media (max-width: 40rem) {
   .tools button,
-  nav button {
+  nav a {
     padding-inline: 0.5rem;
   }
   .brand {
@@ -223,16 +204,6 @@
     row-gap: 0.5rem;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0s !important;
-    animation-duration: 0s !important;
-    scroll-behavior: auto !important;
-  }
-}
-
 @layer components {
   .shell {
     display: flex;
@@ -273,29 +244,36 @@
   .rail-head .brand span {
     padding-left: 0.5rem;
   }
-  aside nav button,
+  aside nav {
+    padding: 0.25rem;
+  }
+  aside nav a,
   aside .project-links a,
   .mode {
     display: flex;
     align-items: center;
     gap: 0.75rem;
     width: 100%;
-    padding: 0.55rem 0.7rem;
+    padding: 0.5rem 0.75rem;
     min-height: 2.5rem;
     border: 1px solid transparent;
     border-radius: var(--shape-container-outer);
     cursor: pointer;
     text-decoration: none;
   }
-  aside nav button[aria-current],
-  aside nav button:hover,
+  aside nav a[aria-current],
+  aside nav a:hover,
   aside a:hover,
   .mode:hover {
     background: var(--surface-background-primary);
     border-color: var(--surface-border);
   }
-  aside nav button[aria-current] {
+  aside nav a[aria-current] {
     font-weight: 600;
+    color: var(--action-link-foreground);
+    background: var(--nav-item-background-selected);
+    border-color: var(--nav-item-border-selected);
+    border-inline-start: 3px solid var(--action-link-foreground);
   }
   .rail-bottom {
     margin-top: auto;
@@ -309,9 +287,7 @@
   .summary p,
   .summary dt,
   .summary code,
-  .summary .jump,
-  .legend,
-  .health-ring {
+  .legend {
     font-size: var(--text-sm);
   }
   .rail-bottom a svg:last-child {
@@ -330,12 +306,7 @@
   .workspace header {
     min-height: 3.5rem;
     background: transparent;
-    padding: 0.625rem 0.8rem;
-  }
-  .workspace :is(h1, h2) {
-    font-size: var(--text-base);
-    line-height: var(--text-base--line-height);
-    letter-spacing: normal;
+    padding: 0.5rem 0.75rem;
   }
   .workspace main {
     padding: 1rem;
@@ -366,10 +337,6 @@
     border: 1px solid var(--surface-border);
     border-radius: var(--shape-container-inner);
   }
-  .counts dd {
-    margin-top: 0.5rem;
-    font-weight: 600;
-  }
   .totals {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0.75rem;
@@ -378,48 +345,36 @@
     background: var(--surface-canvas);
     border-color: transparent;
   }
-  .totals dd {
-    font-size: var(--text-xl);
-    font-weight: 700;
-  }
-  .summary .jump,
-  footer .project-links a {
-    color: var(--action-link-foreground);
-    text-decoration: underline;
-    text-underline-offset: 0.15em;
-    cursor: pointer;
-  }
-  .summary .jump:hover,
-  footer .project-links a:hover {
-    color: var(--action-link-foreground-hover);
-  }
   .metrics {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .metric {
-    gap: 0.625rem;
+    align-content: start;
+    gap: 0.75rem;
   }
   .chart {
     gap: 1rem;
   }
-  .health-ring {
-    position: relative;
-    display: grid;
-    place-items: center;
-    width: 6.25rem;
-    aspect-ratio: 1;
+  .published-meter {
+    width: 100%;
+    height: 0.75rem;
+    appearance: none;
+    display: block;
   }
-  .health-ring svg {
-    position: absolute;
-    inset: 0;
-    color: var(--surface-border);
-    transform: rotate(-90deg);
+  .published-meter::-webkit-meter-bar {
+    background: var(--surface-background-subtle);
+    border: 1px solid var(--input-border);
+    border-radius: var(--shape-container-inner);
+    height: 0.75rem;
   }
-  .good {
-    color: var(--decorative-green-highlight);
+  .published-meter::-webkit-meter-optimum-value,
+  .published-meter::-webkit-meter-suboptimum-value,
+  .published-meter::-webkit-meter-even-less-good-value {
+    background: var(--data-viz-categorical-benchmark);
+    border-radius: var(--shape-container-inner);
   }
-  .warn {
-    color: var(--decorative-amber-highlight);
+  .published-meter::-moz-meter-bar {
+    background: var(--data-viz-categorical-benchmark);
   }
   .legend {
     color: var(--content-subtle);
@@ -430,10 +385,6 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-  }
-  .legend svg {
-    width: 0.875rem;
-    height: 0.875rem;
   }
   .legend strong {
     color: var(--content-emphasized);
@@ -450,19 +401,6 @@
   .step-list > div:last-child {
     border-bottom: 0;
   }
-  footer.panel {
-    margin: 0 1rem 1rem;
-  }
-  footer .project-links,
-  footer a {
-    display: flex;
-    gap: 0.875rem;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  footer a {
-    gap: 0.25rem;
-  }
 }
 @media (min-width: 56.01rem) {
   .collapsed aside {
@@ -470,13 +408,15 @@
   }
   .collapsed .rail-head .brand,
   .collapsed aside button span,
+  .collapsed aside nav a span,
   .collapsed .rail-bottom {
     display: none;
   }
   .collapsed .rail-head {
     min-height: 2.5rem;
   }
-  .collapsed aside button {
+  .collapsed aside button,
+  .collapsed aside nav a {
     justify-content: center;
   }
   .collapsed .mode {
@@ -513,16 +453,20 @@
     gap: 0.25rem;
   }
   aside .rail-toggle,
-  .rail-bottom,
   .mode span {
     display: none;
   }
   aside nav {
     grid-column: 1/-1;
     display: flex;
-    flex-wrap: wrap;
+    min-width: 0;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    padding: 0.25rem;
   }
-  aside nav button {
+  aside nav a {
+    flex: 0 0 auto;
     width: auto;
     min-height: 2rem;
     padding: 0.25rem 0.5rem;
@@ -530,6 +474,22 @@
   }
   .mode {
     grid-area: 1/2;
+  }
+  .rail-bottom {
+    grid-column: 1/-1;
+  }
+  .rail-bottom .project-links {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  aside .rail-bottom .project-links a {
+    width: auto;
+    min-height: 1.5rem;
+    padding: 0.25rem;
+    font-size: var(--text-sm);
+  }
+  .rail-bottom p {
+    padding: 0.25rem;
   }
   .workspace {
     margin: 0.25rem 0.5rem 0.5rem;
@@ -540,17 +500,11 @@
   .summary {
     padding: 0.75rem;
   }
-  footer.panel {
-    margin: 0 0.75rem 0.75rem;
-  }
   .counts {
     gap: 0.5rem;
   }
   .summary .counts {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .totals dt {
-    font-size: var(--text-sm);
   }
 }
 
@@ -566,19 +520,34 @@
   .warn-text {
     color: var(--content-subtle);
   }
-  .heading h2 {
-    font-size: var(--text-lg);
-    line-height: var(--text-lg--line-height);
+  .hostname-table table {
+    width: 100%;
+    table-layout: fixed;
+    text-align: start;
   }
-  .host-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr) 5.5rem;
-    align-items: start;
-    gap: 1rem;
+  .hostname-table th,
+  .hostname-table td {
+    padding: 0.75rem;
+    text-align: start;
+    vertical-align: top;
   }
-  .host-head {
-    padding: 0.75rem 1.25rem;
-    font-size: var(--text-sm);
+  .hostname-table th {
+    color: var(--content-subtle);
+    font-weight: 600;
+  }
+  .hostname-table :is(th, td):nth-child(4) {
+    width: 7rem;
+  }
+  .hostname-table tbody td {
+    border-top: 1px solid var(--surface-border);
+  }
+  .mobile-cell-label {
+    display: none;
+  }
+  .service-filters {
+    max-width: 100%;
+    align-self: flex-start;
+    flex-wrap: wrap;
   }
   .hostname {
     color: var(--content-emphasized);
@@ -592,20 +561,8 @@
     gap: 1rem;
     align-items: start;
   }
-  details > summary {
-    list-style: none;
-    cursor: pointer;
-  }
-  details > summary::-webkit-details-marker {
-    display: none;
-  }
-  details > summary:focus-visible {
-    outline: 2px solid var(--focus-focus-outer-border);
-    outline-offset: -2px;
-    border-radius: var(--shape-container-outer);
-  }
-  details[open] > summary {
-    border-bottom: 1px solid var(--surface-border);
+  .run-head > span {
+    min-width: 0;
   }
   .setting {
     display: grid;
@@ -617,44 +574,52 @@
     flex-direction: column;
     gap: 0.125rem;
   }
-  .panel > h2.panel-head {
+  .panel > .panel-head {
     border-bottom: 1px solid var(--surface-border);
   }
   .panel-head + dl .row:first-child {
     border-top: none;
   }
 }
-@media (max-width: 62rem) {
-  .host-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 5.5rem;
-  }
-  .host-row > :nth-child(3) {
-    grid-column: 1 / 3;
-  }
-  .host-row > :nth-child(4) {
-    grid-column: 3;
-    grid-row: 1;
-  }
-  .host-head {
-    display: none;
-  }
-}
 @media (max-width: 40rem) {
-  .host-row,
   .op,
   .setting {
     grid-template-columns: minmax(0, 1fr);
   }
-  .host-row > :nth-child(3),
-  .host-row > :nth-child(4) {
-    grid-column: auto;
-    grid-row: auto;
+  .service-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .hostname-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .hostname-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0.5rem;
+    border-top: 1px solid var(--surface-border);
+  }
+  .hostname-table tbody :is(td, td:nth-child(4)) {
+    width: auto;
+    border: 0;
+    padding: 0.5rem;
+  }
+  .mobile-cell-label {
+    display: block;
+    color: var(--content-subtle);
+    font-weight: 600;
   }
   .row-actions {
     justify-content: flex-start;
   }
 }
-
 @layer components {
   .profile-picker {
     min-width: min(11rem, 100%);
@@ -873,4 +838,18 @@
   .traffic-chart text {
     font-size: calc(var(--text-base) * 2);
   }
+}
+
+/* A real keyboard skip target precedes the decorative rail and page links. */
+.dashboard-skip {
+  position: fixed;
+  z-index: 10;
+  inset-block-start: 0.75rem;
+  inset-inline-start: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--surface-canvas);
+  color: var(--content-primary);
+}
+.dashboard-skip:not(:focus) {
+  clip-path: inset(50%);
 }

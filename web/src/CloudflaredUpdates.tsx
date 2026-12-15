@@ -1,6 +1,7 @@
+import { Link } from "../yads/components/Link";
+import { Heading, Text } from "./ui";
 import type { Connection, ReleaseNotice } from "./api";
 import { cloudflaredVersions } from "./cloudflaredVersions";
-import { Banner } from "./ui";
 
 const guide =
   "https://github.com/hhftechnology/pangolin-cloudflare-tunnel/blob/main/docs/cloudflared-updates.md";
@@ -21,13 +22,20 @@ export function CloudflaredUpdates({
       className="panel stack connector-updates"
       aria-labelledby="cloudflared-connectors"
     >
-      <h2 id="cloudflared-connectors">cloudflared connectors</h2>
+      <Heading level={2} id="cloudflared-connectors">
+        cloudflared connectors
+      </Heading>
       {latest && behind.length > 0 && (
-        <Banner type="warning" title="cloudflared update available">
-          Older versions reported: {behind.join(", ")}. Latest stable:{" "}
-          {latest.version}. Review the release and update the affected
-          connectors on their hosts.
-        </Banner>
+        <div className="connector-notice stack tight-stack">
+          <Heading level={3} size="base">
+            cloudflared update available
+          </Heading>
+          <Text color="subtle">
+            Older versions reported: {behind.join(", ")}. Latest stable:{" "}
+            {latest.version}. Review the release and update the affected
+            connectors on their hosts.
+          </Text>
+        </div>
       )}
       <dl className="step-list">
         <div className="bar">
@@ -38,9 +46,9 @@ export function CloudflaredUpdates({
           <dt className="subtle">Latest upstream stable</dt>
           <dd>
             {latest ? (
-              <a href={latest.url} target="_blank" rel="noopener noreferrer">
+              <Link href={latest.url} external>
                 {latest.version}
-              </a>
+              </Link>
             ) : (
               "Not verified"
             )}
@@ -48,18 +56,18 @@ export function CloudflaredUpdates({
         </div>
       </dl>
       {reported.length > 0 && incomplete && (
-        <p className="subtle">
+        <Text color="subtle">
           Cloudflare did not report a comparable stable version for every active
           connection.
-        </p>
+        </Text>
       )}
-      <p className="subtle">
+      <Text color="subtle">
         Cloudflare reports these versions; the dashboard does not install or
         restart cloudflared.{" "}
-        <a href={guide} target="_blank" rel="noopener noreferrer">
+        <Link href={guide} external>
           Connector update and rollback guide
-        </a>
-      </p>
+        </Link>
+      </Text>
     </section>
   );
 }

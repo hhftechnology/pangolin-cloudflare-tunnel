@@ -31,7 +31,7 @@ for (const theme of ["dark", "light"] as const) {
     for (const [file, tab] of shots) {
       await open(page, tab);
       if (tab === "Activity")
-        await page.locator("details summary").first().click();
+        await page.getByTestId("sync-run-trigger").first().click();
       await settle(page);
       await page.screenshot({
         path: `${dir}/${file}.png`,

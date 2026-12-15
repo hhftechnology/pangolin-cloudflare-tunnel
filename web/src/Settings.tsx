@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Ui } from "./App";
-import { Banner } from "./ui";
+import { Banner, Heading, Text } from "./ui";
 
 function Row({
   label,
@@ -15,11 +15,15 @@ function Row({
     <div className="row setting">
       <dt>
         <strong>{label}</strong>
-        <code className="subtle small">{env}</code>
+        {env && <code className="subtle small">{env}</code>}
       </dt>
       <dd>{children}</dd>
     </div>
   );
+}
+
+function ConfigValue({ value }: { value?: string }) {
+  return value ? <code>{value}</code> : <Text color="subtle">Not set</Text>;
 }
 
 const yesNo = (v: boolean) => (v ? "On" : "Off");
@@ -29,36 +33,42 @@ export function Settings({ ui }: { ui: Ui }) {
   return (
     <>
       <div className="heading">
-        <h2>Configuration</h2>
-        <p className="subtle">
+        <Heading level={2}>Configuration</Heading>
+        <Text color="subtle">
           {ui.managedProfile
             ? "Cloudflare account, tunnel, and zones come from the selected profile. Router and service options come from the deployment environment."
             : "Read from environment variables at startup. Change them in your compose file and restart the container."}{" "}
           The API token and dashboard password are never shown.
-        </p>
+        </Text>
       </div>
-      {s.warnings.map((w) => (
-        <Banner key={w} type="warning" title={w} />
-      ))}
+      {s.warnings.length > 0 && (
+        <Banner type="warning" title="Review configuration warnings">
+          <ul className="changes">
+            {[...new Set(s.warnings)].map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </Banner>
+      )}
       <section className="panel" aria-labelledby="cf">
-        <h2 id="cf" className="panel-head">
+        <Heading level={3} id="cf" className="panel-head">
           Cloudflare
-        </h2>
+        </Heading>
         <dl>
           <Row
             label="Account"
             env={ui.managedProfile ? "" : "CLOUDFLARE_ACCOUNT_ID"}
           >
-            <code>{s.accountId}</code>
+            <ConfigValue value={s.accountId} />
           </Row>
           <Row
             label="Tunnel"
             env={ui.managedProfile ? "" : "CLOUDFLARE_TUNNEL_ID"}
           >
-            <code>{s.tunnelId}</code>
+            <ConfigValue value={s.tunnelId} />
           </Row>
           <Row label="DNS target" env="">
-            <code>{s.tunnelTarget}</code>
+            <ConfigValue value={s.tunnelTarget} />
           </Row>
           <Row
             label="Zones"
@@ -91,9 +101,9 @@ export function Settings({ ui }: { ui: Ui }) {
         </dl>
       </section>
       <section className="panel" aria-labelledby="src">
-        <h2 id="src" className="panel-head">
+        <Heading level={3} id="src" className="panel-head">
           {s.routerSource === "pangolin" ? "Pangolin" : "Traefik"}
-        </h2>
+        </Heading>
         <dl>
           <Row
             label="Router source"
@@ -103,10 +113,10 @@ export function Settings({ ui }: { ui: Ui }) {
                 : "TRAEFIK_API_ENDPOINT"
             }
           >
-            <code>{s.routerEndpoint}</code>
+            <ConfigValue value={s.routerEndpoint} />
           </Row>
           <Row label="Origin for every hostname" env="TRAEFIK_SERVICE_ENDPOINT">
-            <code>{s.serviceEndpoint}</code>
+            <ConfigValue value={s.serviceEndpoint} />
           </Row>
           <Row label="Entrypoints" env="TRAEFIK_ENTRYPOINTS">
             {s.entrypoints.length ? s.entrypoints.join(", ") : "All"}
@@ -125,9 +135,9 @@ export function Settings({ ui }: { ui: Ui }) {
         </dl>
       </section>
       <section className="panel" aria-labelledby="svc">
-        <h2 id="svc" className="panel-head">
+        <Heading level={3} id="svc" className="panel-head">
           Service
-        </h2>
+        </Heading>
         <dl>
           <Row label="Check for changes every" env="POLL_INTERVAL">
             {duration(s.pollSeconds)}
@@ -144,7 +154,7 @@ export function Settings({ ui }: { ui: Ui }) {
               : "Password"}
           </Row>
           <Row label="Version" env="">
-            <code>{s.version}</code>
+            <ConfigValue value={s.version} />
           </Row>
         </dl>
       </section>

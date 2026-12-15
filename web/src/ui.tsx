@@ -20,10 +20,25 @@ import { Button } from "../yads/components/Button";
 import { Input } from "../yads/components/Input";
 import { Field } from "../yads/components/Field";
 import { Banner } from "../yads/components/Banner";
+import { Checkbox } from "../yads/components/Checkbox";
+import { Icon } from "../yads/components/Icon";
+import { Heading } from "../yads/components/Text";
+import { Skeleton } from "../yads/components/Skeleton";
 import { Badge } from "../yads/components/Badge";
 import { errorText } from "./api";
 
-export { Button, Input, Field, Banner, Badge };
+export {
+  Button,
+  Input,
+  Field,
+  Banner,
+  Badge,
+  Checkbox,
+  Icon,
+  Heading,
+  Skeleton,
+};
+export { Text } from "../yads/components/Text";
 export { Dialog } from "../yads/components/Dialog";
 export { Switch } from "../yads/components/Switch";
 
@@ -72,12 +87,24 @@ export function TextField({
   );
 }
 
+export function LoadingPanel({ label = "Loading…" }: { label?: string }) {
+  return (
+    <div className="panel summary stack" role="status">
+      <span className="sr-only">{label}</span>
+      <Skeleton className="h-5 w-40 max-w-full" />
+      <Skeleton className="h-10 w-72 max-w-full" />
+      <Skeleton className="h-10 w-72 max-w-full" />
+    </div>
+  );
+}
+
 type FormProps = {
   children: ReactNode;
   submit: string;
   action: (data: FormData) => Promise<void>;
   destructive?: boolean;
   cancel?: () => void;
+  cancelRef?: React.Ref<HTMLButtonElement>;
   // A second action beside the form's own, such as a reset. It shares the
   // form's busy state and error banner, so a click can't run twice and a
   // failure is shown instead of lost.
@@ -92,6 +119,7 @@ export function Form({
   submit,
   action,
   cancel,
+  cancelRef,
   destructive,
   extra,
 }: FormProps) {
@@ -127,12 +155,21 @@ export function Form({
       }}
     >
       {children}
-      {error && <Banner type="danger" title={error} />}
+      {error && (
+        <Banner type="danger" title="Couldn’t complete the action">
+          {error}
+        </Banner>
+      )}
       <div className="bar form-actions">
         <div className="line">{extra?.((task) => void run(task), busy)}</div>
         <div className="line">
           {cancel && (
-            <Button appearance="secondary" onClick={cancel} disabled={busy}>
+            <Button
+              ref={cancelRef}
+              appearance="secondary"
+              onClick={cancel}
+              disabled={busy}
+            >
               Cancel
             </Button>
           )}
@@ -163,13 +200,13 @@ export function Empty({
   return (
     <div className="empty stack">
       <div className="schematic" aria-hidden="true">
-        <Server />
+        <Icon icon={Server} />
         <span />
-        <Network />
+        <Icon icon={Network} />
         <span />
-        <Cloud />
+        <Icon icon={Cloud} />
       </div>
-      <h2>{title}</h2>
+      <Heading level={2}>{title}</Heading>
       {children}
     </div>
   );
@@ -178,7 +215,7 @@ export function Empty({
 export function Warning({ children }: { children: ReactNode }) {
   return (
     <p className="line tight warn-text">
-      <TriangleAlert size={14} />
+      <Icon icon={TriangleAlert} size="small" />
       {children}
     </p>
   );

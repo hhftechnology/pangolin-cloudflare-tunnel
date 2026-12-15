@@ -5,7 +5,8 @@ import {
   type ReleaseNotice,
   type Updates,
 } from "./api";
-import { Banner } from "./ui";
+import { Link } from "../yads/components/Link";
+import { Button, Heading, Text } from "./ui";
 
 const UPDATE_INTERVAL = 5 * 60 * 1000;
 
@@ -37,17 +38,26 @@ export function ManagerUpdate({ release }: { release?: ReleaseNotice }) {
   const [dismissed, setDismissed] = useState<string>();
   if (!release || dismissed === release.version) return null;
   return (
-    <Banner
-      type="info"
-      title={"Manager update available: " + release.version}
-      dismissLabel="Dismiss manager update"
-      onDismiss={() => setDismissed(release.version)}
-    >
-      A published manager image is ready. Review the release notes before
-      updating your Compose deployment.{" "}
-      <a href={release.url} target="_blank" rel="noopener noreferrer">
+    <section className="panel summary" aria-labelledby="manager-update-label">
+      <div className="bar">
+        <Heading id="manager-update-label" level={2}>
+          {"Manager update available: " + release.version}
+        </Heading>
+        <Button
+          appearance="ghost"
+          aria-label="Dismiss manager update"
+          onClick={() => setDismissed(release.version)}
+        >
+          Dismiss
+        </Button>
+      </div>
+      <Text color="subtle">
+        A published manager image is ready. Review the release notes before
+        updating your Compose deployment.
+      </Text>
+      <Link href={release.url} external>
         View release notes
-      </a>
-    </Banner>
+      </Link>
+    </section>
   );
 }
