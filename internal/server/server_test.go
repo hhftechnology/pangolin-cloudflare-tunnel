@@ -46,7 +46,8 @@ func (f *fakeEngine) SyncNow(context.Context, string) (store.Run, error) {
 func (f *fakeEngine) Preview(context.Context) (reconcile.Plan, error) {
 	return reconcile.Plan{IngressChanged: true}, nil
 }
-func (f *fakeEngine) triggered() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.triggers) }
+func (f *fakeEngine) Exclusive(fn func()) { fn() }
+func (f *fakeEngine) triggered() int      { f.mu.Lock(); defer f.mu.Unlock(); return len(f.triggers) }
 
 func testConfig(auth, pw string) *config.Config {
 	return &config.Config{

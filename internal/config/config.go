@@ -47,6 +47,12 @@ type Config struct {
 	IgnorePatterns    []*regexp.Regexp
 	EnableDNSCleanup  bool
 	DNSOverwrite      bool
+	// DryRun plans every sync and records it without changing Cloudflare.
+	DryRun bool
+	// MaxRemovePercent holds back an automatic sync that would remove more
+	// than this share of the tunnel's hostnames at once (0 turns it off).
+	// A sync started from the dashboard is not held back.
+	MaxRemovePercent int
 
 	DataDir   string
 	Dashboard Dashboard
@@ -110,6 +116,8 @@ func LoadFrom(src Source) (*Config, error) {
 		ResyncInterval:         l.duration("RESYNC_INTERVAL", 5*time.Minute, 0),
 		EnableDNSCleanup:       l.boolean("ENABLE_DNS_CLEANUP", true),
 		DNSOverwrite:           l.boolean("DNS_OVERWRITE", true),
+		DryRun:                 l.boolean("DRY_RUN", false),
+		MaxRemovePercent:       l.integer("SYNC_MAX_REMOVE_PERCENT", 50, 0, 100),
 		DataDir:                l.strDefault("DATA_DIR", "/data"),
 		LogFormat:              strings.ToLower(l.strDefault("LOG_FORMAT", "text")),
 		Dashboard: Dashboard{
@@ -209,6 +217,19 @@ func (l *loader) boolean(key string, def bool) bool {
 	v, err := strconv.ParseBool(raw)
 	if err != nil {
 		l.warn("%s=%q is not a boolean, using %t", key, raw, def)
+		return def
+	}
+	return v
+}
+
+func (l *loader) integer(key string, def, lo, hi int) int {
+	raw := l.str(key)
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < lo || v > hi {
+		l.warn("%s=%q must be a whole number from %d to %d, using %d", key, raw, lo, hi, def)
 		return def
 	}
 	return v

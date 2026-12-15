@@ -31,6 +31,8 @@ type Engine interface {
 	Trigger(reason string)
 	SyncNow(ctx context.Context, trigger string) (store.Run, error)
 	Preview(ctx context.Context) (reconcile.Plan, error)
+	// Exclusive runs fn while no sync runs, and before any later one.
+	Exclusive(fn func())
 }
 
 // Options configures the server.
@@ -224,6 +226,8 @@ type Settings struct {
 	IgnorePatterns    []string      `json:"ignorePatterns"`
 	DNSCleanup        bool          `json:"dnsCleanup"`
 	DNSOverwrite      bool          `json:"dnsOverwrite"`
+	DryRun            bool          `json:"dryRun"`
+	MaxRemovePercent  int           `json:"maxRemovePercent"`
 	Persistent        bool          `json:"persistent"`
 	AuthMode          string        `json:"authMode"`
 	Version           string        `json:"version"`
@@ -247,6 +251,7 @@ func (s *Server) settings() Settings {
 		SkipTLSRoutes: c.SkipTLSRoutes, OriginNoTLSVerify: c.OriginNoTLSVerify,
 		PollSeconds: c.PollInterval.Seconds(), ResyncSeconds: c.ResyncInterval.Seconds(),
 		IgnorePatterns: patterns, DNSCleanup: c.EnableDNSCleanup, DNSOverwrite: c.DNSOverwrite,
+		DryRun: c.DryRun, MaxRemovePercent: c.MaxRemovePercent,
 		Persistent: s.opt.Store.Persistent(), AuthMode: c.Dashboard.Auth, Version: s.opt.Version,
 		Warnings: append([]string{}, c.Warnings...),
 	}
@@ -306,7 +311,13 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "paused is required")
 		return
 	}
-	if !s.update(w, func(st *store.State) error { st.Paused = *body.Paused; return nil }) {
+	// Save the pause between syncs, so once it is acknowledged no sync that
+	// was already waiting can change Cloudflare.
+	saved := false
+	s.opt.Engine.Exclusive(func() {
+		saved = s.update(w, func(st *store.State) error { st.Paused = *body.Paused; return nil })
+	})
+	if !saved {
 		return
 	}
 	if !*body.Paused {

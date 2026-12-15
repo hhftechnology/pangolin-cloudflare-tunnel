@@ -251,11 +251,19 @@ func (c *Client) Tunnel(ctx context.Context) (Tunnel, error) {
 }
 
 // IngressRule is one rule in a tunnel's ingress list.
+//
+// A rule read from Cloudflare keeps every field it had, including ones this
+// type does not name, such as originRequest.connectTimeout or access. Writing
+// it back sends them unchanged, so a route made by hand keeps its settings.
 type IngressRule struct {
 	Hostname      string         `json:"hostname,omitempty"`
 	Path          string         `json:"path,omitempty"`
 	Service       string         `json:"service"`
 	OriginRequest *OriginRequest `json:"originRequest,omitempty"`
+
+	// extra holds the fields of a rule read from Cloudflare that the fields
+	// above do not cover.
+	extra map[string]json.RawMessage
 }
 
 // OriginRequest holds the per-rule origin settings this service manages.
@@ -267,7 +275,99 @@ type OriginRequest struct {
 	// MatchSNIToHost sends the visitor's hostname as SNI, for wildcard routes
 	// where no single hostname fits.
 	MatchSNIToHost bool `json:"matchSNItoHost,omitempty"`
+
+	extra map[string]json.RawMessage
 }
+
+// Same reports whether two origin settings are equal, unnamed fields included.
+func (o OriginRequest) Same(p OriginRequest) bool {
+	a, _ := json.Marshal(o)
+	b, _ := json.Marshal(p)
+	return bytes.Equal(a, b)
+}
+
+// IsZero reports whether o sets nothing.
+func (o OriginRequest) IsZero() bool { return o.Same(OriginRequest{}) }
+
+type ingressRuleFields IngressRule
+type originRequestFields OriginRequest
+
+// UnmarshalJSON keeps the fields the struct does not name.
+func (r *IngressRule) UnmarshalJSON(b []byte) error {
+	var f ingressRuleFields
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	extra, err := unknownFields(b, "hostname", "path", "service", "originRequest")
+	if err != nil {
+		return err
+	}
+	*r = IngressRule(f)
+	r.extra = extra
+	return nil
+}
+
+// MarshalJSON writes the named fields over the ones kept from Cloudflare.
+func (r IngressRule) MarshalJSON() ([]byte, error) {
+	return withExtra(ingressRuleFields(r), r.extra)
+}
+
+// UnmarshalJSON keeps the fields the struct does not name.
+func (o *OriginRequest) UnmarshalJSON(b []byte) error {
+	var f originRequestFields
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	extra, err := unknownFields(b, "httpHostHeader", "originServerName", "noTLSVerify", "http2Origin", "matchSNItoHost")
+	if err != nil {
+		return err
+	}
+	*o = OriginRequest(f)
+	o.extra = extra
+	return nil
+}
+
+// MarshalJSON writes the named fields over the ones kept from Cloudflare.
+func (o OriginRequest) MarshalJSON() ([]byte, error) {
+	return withExtra(originRequestFields(o), o.extra)
+}
+
+func unknownFields(b []byte, known ...string) (map[string]json.RawMessage, error) {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(b, &all); err != nil {
+		return nil, err
+	}
+	for _, k := range known {
+		delete(all, k)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	return all, nil
+}
+
+func withExtra(fields any, extra map[string]json.RawMessage) ([]byte, error) {
+	b, err := json.Marshal(fields)
+	if err != nil || len(extra) == 0 {
+		return b, err
+	}
+	var named map[string]json.RawMessage
+	if err := json.Unmarshal(b, &named); err != nil {
+		return nil, err
+	}
+	out := make(map[string]json.RawMessage, len(extra)+len(named))
+	for k, v := range extra {
+		out[k] = v
+	}
+	for k, v := range named {
+		out[k] = v
+	}
+	return json.Marshal(out)
+}
+
+// ErrIngressChanged reports that the tunnel's routes changed in Cloudflare
+// after the sync read them. Nothing was written; the next sync plans again.
+var ErrIngressChanged = errors.New("the tunnel's routes changed in Cloudflare during the sync, so nothing was written; the next sync tries again")
 
 type configResult struct {
 	Config map[string]json.RawMessage `json:"config"`
@@ -302,13 +402,19 @@ func (c *Client) configuration(ctx context.Context) (map[string]json.RawMessage,
 
 // SetIngress replaces the ingress rules and keeps every other setting of the
 // remote configuration, such as warp-routing and global origin settings.
-func (c *Client) SetIngress(ctx context.Context, rules []IngressRule) error {
+// base is the ingress list the rules were planned from. When Cloudflare's
+// list no longer matches it, because someone changed a route in the
+// meantime, SetIngress writes nothing and returns ErrIngressChanged.
+func (c *Client) SetIngress(ctx context.Context, base, rules []IngressRule) error {
 	if len(rules) == 0 || rules[len(rules)-1].Hostname != "" || rules[len(rules)-1].Path != "" {
 		return errors.New("ingress rules must end with a catch-all rule")
 	}
-	cfg, _, err := c.configuration(ctx)
+	cfg, latest, err := c.configuration(ctx)
 	if err != nil {
 		return err
+	}
+	if !SameIngress(base, latest) {
+		return ErrIngressChanged
 	}
 	raw, err := json.Marshal(rules)
 	if err != nil {
@@ -318,6 +424,17 @@ func (c *Client) SetIngress(ctx context.Context, rules []IngressRule) error {
 	path, _ := c.tunnelPath()
 	_, err = c.do(ctx, http.MethodPut, path+"/configurations", map[string]any{"config": cfg}, nil)
 	return err
+}
+
+// SameIngress reports whether two ingress lists are equal, every field of
+// every rule included.
+func SameIngress(a, b []IngressRule) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	x, errA := json.Marshal(a)
+	y, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
 // DNSRecord is a DNS record in a zone.

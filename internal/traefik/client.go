@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -79,6 +78,7 @@ type Client struct {
 	base    string
 	http    *http.Client
 	perPage int
+	sleep   func(context.Context, time.Duration) error
 }
 
 // NewClient returns a client for the Traefik API at base, for example
@@ -87,6 +87,7 @@ func NewClient(base string) *Client {
 	return &Client{
 		base:    base,
 		perPage: 100,
+		sleep:   sleepCtx,
 		http: &http.Client{
 			Timeout: 10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -119,42 +120,48 @@ func (c *Client) Routers(ctx context.Context) ([]Router, error) {
 
 func (c *Client) page(ctx context.Context, page int) ([]Router, int, error) {
 	url := fmt.Sprintf("%s/api/http/routers?page=%d&per_page=%d", c.base, page, c.perPage)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	var next string
+	body, err := getPage(ctx, c, url, &next)
 	if err != nil {
-		return nil, 0, fmt.Errorf("traefik request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
-		}
-		return nil, 0, errors.New("traefik API is unreachable")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil, 0, fmt.Errorf("traefik API returned HTTP %d", resp.StatusCode)
-	}
-	const maxBody = 32 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if err != nil {
-		return nil, 0, errors.New("traefik API response was interrupted")
-	}
-	if len(body) > maxBody {
-		return nil, 0, errors.New("traefik API response is too large")
+		return nil, 0, err
 	}
 	var routers []Router
 	if err := json.Unmarshal(body, &routers); err != nil || routers == nil {
 		return nil, 0, errors.New("traefik API returned an invalid router list")
 	}
-	next := 1
-	if h := resp.Header.Get("X-Next-Page"); h != "" {
-		n, err := strconv.Atoi(h)
-		if err != nil || n < 1 {
+	for _, r := range routers {
+		if r.Name == "" {
+			return nil, 0, fmt.Errorf("traefik API returned an invalid router list: %w", errNoName)
+		}
+	}
+	n := 1
+	if next != "" {
+		v, err := strconv.Atoi(next)
+		if err != nil || v < 1 {
 			return nil, 0, errors.New("traefik API returned an invalid page header")
 		}
-		next = n
+		n = v
 	}
-	return routers, next, nil
+	return routers, n, nil
 }
+
+// getPage reads one page and its X-Next-Page header.
+func getPage(ctx context.Context, c *Client, url string, next *string) ([]byte, error) {
+	client := *c.http
+	inner := client.Transport
+	if inner == nil {
+		inner = http.DefaultTransport
+	}
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		resp, err := inner.RoundTrip(r)
+		if err == nil {
+			*next = resp.Header.Get("X-Next-Page")
+		}
+		return resp, err
+	})
+	return get(ctx, &client, "traefik", url, nil, c.sleep)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

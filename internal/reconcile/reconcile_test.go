@@ -53,6 +53,9 @@ type fakeCF struct {
 	calls     []string
 	failWrite map[string]error // keyed by "set-ingress", "create:<name>", "update:<name>", "delete:<name>"
 	failRead  map[string]error // keyed by "ingress", "dns:<zone>", "tunnel"
+	// beforeSet runs once inside the next SetIngress, before it compares,
+	// as an edit made in Cloudflare during a sync would.
+	beforeSet func(*fakeCF)
 }
 
 func newFakeCF() *fakeCF {
@@ -81,12 +84,22 @@ func (f *fakeCF) Ingress(context.Context) ([]cloudflare.IngressRule, error) {
 	return slices.Clone(f.ingress), nil
 }
 
-func (f *fakeCF) SetIngress(_ context.Context, rules []cloudflare.IngressRule) error {
+func (f *fakeCF) SetIngress(_ context.Context, base, rules []cloudflare.IngressRule) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "set-ingress")
 	if err := f.failWrite["set-ingress"]; err != nil {
 		return err
+	}
+	if !cloudflare.SameIngress(base, f.ingress) {
+		return cloudflare.ErrIngressChanged
+	}
+	if f.beforeSet != nil {
+		f.beforeSet(f)
+		f.beforeSet = nil
+		if !cloudflare.SameIngress(base, f.ingress) {
+			return cloudflare.ErrIngressChanged
+		}
 	}
 	f.ingress = slices.Clone(rules)
 	return nil
@@ -108,6 +121,11 @@ func (f *fakeCF) CreateDNS(_ context.Context, zone string, rec cloudflare.DNSRec
 	if err := f.failWrite["create:"+rec.Name]; err != nil {
 		return cloudflare.DNSRecord{}, err
 	}
+	for _, r := range f.records[zone] {
+		if strings.EqualFold(r.Name, rec.Name) && (r.Type == "CNAME" || rec.Type == "CNAME") {
+			return cloudflare.DNSRecord{}, errors.New("a CNAME cannot share its name")
+		}
+	}
 	f.nextID++
 	rec.ID = fmt.Sprintf("rec%d", f.nextID)
 	f.records[zone] = append(f.records[zone], rec)
@@ -120,6 +138,12 @@ func (f *fakeCF) UpdateDNS(_ context.Context, zone, id string, rec cloudflare.DN
 	f.calls = append(f.calls, "update:"+rec.Name)
 	if err := f.failWrite["update:"+rec.Name]; err != nil {
 		return err
+	}
+	for _, r := range f.records[zone] {
+		// Cloudflare refuses a CNAME that shares its name with another record.
+		if r.ID != id && strings.EqualFold(r.Name, rec.Name) && (r.Type == "CNAME" || rec.Type == "CNAME") {
+			return errors.New("a CNAME cannot share its name")
+		}
 	}
 	for i, r := range f.records[zone] {
 		if r.ID == id {
@@ -399,13 +423,13 @@ func TestPlanDNS(t *testing.T) {
 	cf.add("zone2", cloudflare.DNSRecord{Type: "CNAME", Name: "stale.example.org", Content: target})
 
 	hosts := published("ok.example.com", "unproxied.example.com", "moved.example.com", "a.example.com", "dual.example.com", "new.example.com")
-	changes, warnings := PlanDNS(context.Background(), cfg, cf, hosts, nil)
+	changes, warnings, _ := PlanDNS(context.Background(), cfg, cf, hosts, nil)
 	if len(warnings) != 0 {
 		t.Fatal(warnings)
 	}
 	want := []string{
 		"update:unproxied.example.com", "update:moved.example.com", "update:a.example.com",
-		"delete:dual.example.com", "update:dual.example.com", "create:new.example.com",
+		"replace:dual.example.com", "create:new.example.com",
 		"delete:stale.example.com", "delete:stale.example.org",
 	}
 	if got := actions(changes); !slices.Equal(got, want) {
@@ -432,8 +456,9 @@ func TestPlanDNSWithoutOverwrite(t *testing.T) {
 		cloudflare.DNSRecord{Type: "CNAME", Name: "moved.example.com", Content: "other.cfargotunnel.com"},
 	)
 	hosts := published("a.example.com", "moved.example.com")
-	changes, _ := PlanDNS(context.Background(), cfg, cf, hosts, nil)
-	if got := actions(changes); !slices.Equal(got, []string{"conflict:a.example.com", "update:moved.example.com"}) {
+	changes, _, _ := PlanDNS(context.Background(), cfg, cf, hosts, nil)
+	// A record that points at another tunnel is someone else's too.
+	if got := actions(changes); !slices.Equal(got, []string{"conflict:a.example.com", "conflict:moved.example.com"}) {
 		t.Fatalf("got %v", got)
 	}
 	if hosts[0].DNS != DNSConflict {
@@ -448,7 +473,7 @@ func TestPlanDNSCleanupOffAndUnreadableZone(t *testing.T) {
 	cf.add("zone1", cloudflare.DNSRecord{Type: "CNAME", Name: "stale.example.com", Content: target})
 	cf.failRead["dns:zone2"] = errors.New("forbidden")
 	hosts := published("x.example.org")
-	changes, warnings := PlanDNS(context.Background(), cfg, cf, hosts, nil)
+	changes, warnings, _ := PlanDNS(context.Background(), cfg, cf, hosts, nil)
 	if len(changes) != 0 {
 		t.Errorf("changes %v", actions(changes))
 	}
@@ -599,28 +624,57 @@ func TestPartialFailureRetries(t *testing.T) {
 	}
 }
 
-func TestIngressFailureKeepsStaleRecords(t *testing.T) {
+// When the tunnel's routes cannot be written, no DNS record changes: a
+// working A record is not repointed at a tunnel that lacks the route, no
+// record is made for a route that does not exist, and a stale record the old
+// route still uses stays.
+func TestIngressFailureChangesNoDNS(t *testing.T) {
 	e, src, cf, st := newEngine(t, testConfig())
 	ctx := context.Background()
-	cf.add("zone1", cloudflare.DNSRecord{Type: "CNAME", Name: "old.example.com", Content: target, Proxied: ptr(true)})
+	cf.add("zone1",
+		cloudflare.DNSRecord{Type: "CNAME", Name: "old.example.com", Content: target, Proxied: ptr(true)},
+		cloudflare.DNSRecord{Type: "A", Name: "web.example.com", Content: "203.0.113.10", Proxied: ptr(true)},
+	)
+	before := cf.records["zone1"]
 	cf.ingress = []cloudflare.IngressRule{{Hostname: "old.example.com", Service: "https://traefik:443"}, {Service: "http_status:404"}}
 	cf.failWrite["set-ingress"] = errors.New("boom")
-	src.set([]traefik.Router{router("a", "Host(`a.example.com`)")}, nil)
-	_, _ = e.SyncNow(ctx, TriggerManual)
-	if calls := cf.takeCalls(); slices.Contains(calls, "delete:old.example.com") {
-		t.Errorf("deleted a record still routed by the old ingress: %v", calls)
+	src.set([]traefik.Router{router("a", "Host(`a.example.com`)"), router("w", "Host(`web.example.com`)")}, nil)
+	if _, err := e.SyncNow(ctx, TriggerManual); err == nil {
+		t.Fatal("expected an error")
+	}
+	if calls := cf.takeCalls(); !slices.Equal(calls, []string{"set-ingress"}) {
+		t.Errorf("DNS changed after the ingress update failed: %v", calls)
+	}
+	if after := cf.records["zone1"]; !slices.EqualFunc(before, after, sameRecord) {
+		t.Errorf("records\n got %+v\nwant %+v", after, before)
 	}
 	run := st.Snapshot().History[0]
-	if run.Result != "partial" {
+	if run.Result != "failed" {
 		t.Errorf("result %q", run.Result)
 	}
-	var skipped bool
+	skipped := map[string]bool{}
 	for _, op := range run.Operations {
-		skipped = skipped || (op.Target == "old.example.com" && op.Result == "skipped")
+		if op.Result == "skipped" {
+			skipped[op.Target] = true
+		}
 	}
-	if !skipped {
-		t.Errorf("ops %+v", run.Operations)
+	for _, n := range []string{"old.example.com", "a.example.com", "web.example.com"} {
+		if !skipped[n] {
+			t.Errorf("%s not recorded as skipped: %+v", n, run.Operations)
+		}
 	}
+	// The dashboard shows the new routes as failed, and the old one as
+	// still on the tunnel.
+	hosts := e.Status().Hosts
+	for name, want := range map[string]string{"a.example.com": RouteFailed, "web.example.com": RouteFailed, "old.example.com": RouteRemoving} {
+		if h := hostByName(t, hosts, name); h.Route != want {
+			t.Errorf("%s route %q, want %q", name, h.Route, want)
+		}
+	}
+}
+
+func sameRecord(a, b cloudflare.DNSRecord) bool {
+	return a.ID == b.ID && a.Type == b.Type && a.Name == b.Name && a.Content == b.Content
 }
 
 func TestPlanReadFailureRecordsRun(t *testing.T) {
@@ -747,12 +801,13 @@ func TestOtherRules(t *testing.T) {
 	}
 
 	desired := []cloudflare.IngressRule{{Hostname: "a.example.com", Service: "https://traefik:443"}, {Service: "http_status:404"}}
-	merged := WithOtherRules(desired, got)
-	if names := hostNames(merged); !slices.Equal(names, []string{"a.example.com", "ssh.example.com", "nas.example.com", ""}) {
+	merged := Arrange(desired, got, current)
+	// The /admin route comes before any whole-hostname route.
+	if names := hostNames(merged); !slices.Equal(names, []string{"nas.example.com", "a.example.com", "ssh.example.com", ""}) {
 		t.Errorf("merged %v", names)
 	}
 	if hostNames(desired)[1] != "" {
-		t.Error("WithOtherRules changed its input")
+		t.Error("Arrange changed its input")
 	}
 }
 

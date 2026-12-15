@@ -272,11 +272,43 @@ func TestHandMadeRoutesSurvive(t *testing.T) {
 			t.Fatal(err)
 		}
 		rules := cf.Ingress()
-		if n := len(rules); n < 2 || rules[n-2].Hostname != "ssh.example.com" || rules[n-2].Service != "ssh://10.0.0.5:22" {
+		if !slices.ContainsFunc(rules, func(r cloudflare.IngressRule) bool {
+			return r.Hostname == "ssh.example.com" && r.Service == "ssh://10.0.0.5:22"
+		}) || rules[len(rules)-1].Service != "http_status:404" {
 			t.Fatalf("hand-made route lost: %v", names(rules))
 		}
 		if !slices.ContainsFunc(cf.Records("zone-com"), func(r cloudflare.DNSRecord) bool { return r.Name == "ssh.example.com" }) {
 			t.Fatal("hand-made route's DNS record was deleted")
 		}
+	}
+}
+
+// Settings on a hand-made route that this service has no field for, such as
+// timeouts or Access, reach Cloudflare unchanged after a sync.
+func TestHandMadeRouteSettingsSurvive(t *testing.T) {
+	e, cf, _ := setup(t, true)
+	const ssh = `{"hostname":"ssh.example.com","service":"ssh://10.0.0.5:22","originRequest":{"connectTimeout":"10s","noTLSVerify":true,"access":{"required":true,"teamName":"team","audTag":["aud1"]}}}`
+	const catchAll = `{"service":"http_status:503","originRequest":{"keepAliveTimeout":"30s"}}`
+	cf.SetIngressJSON("[" + ssh + "," + catchAll + "]")
+	if _, err := e.SyncNow(context.Background(), reconcile.TriggerManual); err != nil {
+		t.Fatal(err)
+	}
+	var rules []json.RawMessage
+	if err := json.Unmarshal(cf.Config()["ingress"], &rules); err != nil {
+		t.Fatal(err)
+	}
+	same := func(a, b string) bool {
+		var x, y any
+		_ = json.Unmarshal([]byte(a), &x)
+		_ = json.Unmarshal([]byte(b), &y)
+		ja, _ := json.Marshal(x)
+		jb, _ := json.Marshal(y)
+		return string(ja) == string(jb)
+	}
+	if !slices.ContainsFunc(rules, func(r json.RawMessage) bool { return same(string(r), ssh) }) {
+		t.Errorf("hand-made route changed: %s", cf.Config()["ingress"])
+	}
+	if !same(string(rules[len(rules)-1]), catchAll) {
+		t.Errorf("catch-all changed: %s", rules[len(rules)-1])
 	}
 }

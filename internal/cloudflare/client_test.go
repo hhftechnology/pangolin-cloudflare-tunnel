@@ -232,7 +232,7 @@ func TestSetIngressKeepsOtherSettings(t *testing.T) {
 		t.Fatalf("ingress %v %v", rules, err)
 	}
 	yes := true
-	err = c.SetIngress(context.Background(), []IngressRule{
+	err = c.SetIngress(context.Background(), rules, []IngressRule{
 		{Hostname: "new.example.com", Service: "https://traefik:443", OriginRequest: &OriginRequest{NoTLSVerify: &yes, OriginServerName: "new.example.com"}},
 		{Service: "http_status:404"},
 	})
@@ -250,10 +250,68 @@ func TestSetIngressKeepsOtherSettings(t *testing.T) {
 	}
 }
 
+// A route made by hand keeps every field, also ones this client does not
+// name, when the service writes the list back.
+func TestSetIngressKeepsUnnamedRuleFields(t *testing.T) {
+	var put map[string]map[string]json.RawMessage
+	const current = `[{"hostname":"ssh.example.com","service":"ssh://10.0.0.5:22",
+		"originRequest":{"connectTimeout":30,"access":{"required":true,"teamName":"t","audTag":["a"]},"noTLSVerify":true}},
+		{"service":"http_status:503"}]`
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"success":true,"result":{"config":{"ingress":` + current + `}}}`))
+		case http.MethodPut:
+			_ = json.NewDecoder(r.Body).Decode(&put)
+			ok(w, map[string]any{}, nil)
+		}
+	})
+	rules, err := c.Ingress(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A new managed route goes first; the hand-made one is sent back as read.
+	next := append([]IngressRule{{Hostname: "new.example.com", Service: "https://traefik:443"}}, rules...)
+	if err := c.SetIngress(context.Background(), rules, next); err != nil {
+		t.Fatal(err)
+	}
+	var sent []map[string]any
+	if err := json.Unmarshal(put["config"]["ingress"], &sent); err != nil || len(sent) != 3 {
+		t.Fatalf("sent %s", put["config"]["ingress"])
+	}
+	var want []map[string]any
+	_ = json.Unmarshal([]byte(current), &want)
+	for i, w := range want {
+		a, _ := json.Marshal(sent[i+1])
+		b, _ := json.Marshal(w)
+		if string(a) != string(b) {
+			t.Errorf("rule %d\n got %s\nwant %s", i+1, a, b)
+		}
+	}
+}
+
+// When someone edits the tunnel's routes between the read and the write,
+// nothing is written.
+func TestSetIngressRefusesAChangedList(t *testing.T) {
+	puts := 0
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts++
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":{"config":{"ingress":[
+			{"hostname":"added.example.com","service":"http://10.0.0.4"},{"service":"http_status:404"}]}}}`))
+	})
+	base := []IngressRule{{Service: "http_status:404"}}
+	err := c.SetIngress(context.Background(), base, []IngressRule{{Hostname: "a.example.com", Service: "http://a"}, {Service: "http_status:404"}})
+	if !errors.Is(err, ErrIngressChanged) || puts != 0 {
+		t.Fatalf("err %v, %d writes", err, puts)
+	}
+}
+
 func TestSetIngressNeedsCatchAll(t *testing.T) {
 	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) { t.Error("no request expected") })
 	for _, rules := range [][]IngressRule{nil, {{Hostname: "a.example.com", Service: "http://a"}}} {
-		if err := c.SetIngress(context.Background(), rules); err == nil {
+		if err := c.SetIngress(context.Background(), nil, rules); err == nil {
 			t.Fatalf("accepted %v", rules)
 		}
 	}

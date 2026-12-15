@@ -3,6 +3,7 @@ package traefik
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -235,14 +236,21 @@ func TestRoutersStopsOnEndlessPages(t *testing.T) {
 }
 
 func TestRoutersUnreachableAndCancelled(t *testing.T) {
+	// The handler answers only once the request is cancelled, so the test
+	// does not depend on how long anything takes.
+	arrived := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(200 * time.Millisecond)
+		arrived <- struct{}{}
+		<-r.Context().Done()
 	}))
 	url := srv.URL
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if _, err := NewClient(url).Routers(ctx); err == nil {
-		t.Fatal("expected cancellation")
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-arrived
+		cancel()
+	}()
+	if _, err := NewClient(url).Routers(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
 	}
 	srv.Close()
 	_, err := NewClient(url).Routers(context.Background())
@@ -285,7 +293,14 @@ func TestPangolinRouters(t *testing.T) {
 }
 
 func TestPangolinRejectsBadDocuments(t *testing.T) {
-	for _, body := range []string{"[]", "nope", "null", `"http"`} {
+	// Each of these, read as "no routers", would remove every published
+	// hostname, so each must be refused.
+	for _, body := range []string{
+		"[]", "nope", "null", `"http"`, "",
+		`{"error":"unavailable"}`, `{"message":"Internal Server Error"}`,
+		`{"http":null}`, `{"http":[]}`, `{"http":{"routers":null}}`, `{"http":{"routers":[]}}`,
+		`{"http":{"routers":{"a":{"rule":""}}}}`, `{"http":{},"error":"partial"}`,
+	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
 		if _, err := NewPangolinClient(srv.URL, "").Routers(context.Background()); err == nil {
 			t.Errorf("%s accepted", body)
@@ -297,8 +312,37 @@ func TestPangolinRejectsBadDocuments(t *testing.T) {
 // Pangolin 1.28.3 answers {} while it has no resources, so that is an empty
 // list, not an error: otherwise the service never syncs and reports itself
 // unhealthy on a fresh install.
+// A restart of Traefik or Pangolin answers 502 or drops the connection for a
+// moment; the read is tried again before it counts as failed.
+func TestReadsRetryTransientFailures(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls < 3 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c := NewPangolinClient(srv.URL, "")
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+	if _, err := c.Routers(context.Background()); err != nil || calls != 3 {
+		t.Fatalf("err %v after %d calls", err, calls)
+	}
+	// A refusal is not tried again.
+	calls = 0
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	if _, err := c.Routers(context.Background()); err == nil || calls != 1 {
+		t.Fatalf("err %v after %d calls", err, calls)
+	}
+}
+
 func TestPangolinWithNoResources(t *testing.T) {
-	for _, body := range []string{"{}", " {}\n", `{"http":{"middlewares":{}}}`} {
+	for _, body := range []string{"{}", " {}\n", `{"http":{"middlewares":{}}}`, `{"tcp":{"routers":{"r":{"rule":"HostSNI(` + "`*`" + `)"}}}}`} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
 		routers, err := NewPangolinClient(srv.URL, "").Routers(context.Background())
 		if err != nil || routers == nil || len(routers) != 0 {

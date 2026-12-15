@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -20,6 +18,7 @@ import (
 type PangolinClient struct {
 	base, token string
 	http        *http.Client
+	sleep       func(context.Context, time.Duration) error
 }
 
 // NewPangolinClient returns a client for base, for example
@@ -27,7 +26,7 @@ type PangolinClient struct {
 // when Pangolin's traefik.config_token is set.
 func NewPangolinClient(base, token string) *PangolinClient {
 	return &PangolinClient{
-		base: strings.TrimRight(base, "/"), token: token,
+		base: strings.TrimRight(base, "/"), token: token, sleep: sleepCtx,
 		http: &http.Client{
 			Timeout: 10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -37,51 +36,82 @@ func NewPangolinClient(base, token string) *PangolinClient {
 	}
 }
 
-type pangolinConfig struct {
-	HTTP *struct {
-		Routers map[string]Router `json:"routers"`
-	} `json:"http"`
+// errBadPangolinConfig reports a document that is not a Traefik dynamic
+// configuration. The engine then leaves Cloudflare as it is.
+var errBadPangolinConfig = errors.New("pangolin API returned an invalid Traefik configuration")
+
+// pangolinSections are the top-level keys of a Traefik dynamic configuration.
+var pangolinSections = map[string]bool{"http": true, "tcp": true, "udp": true, "tls": true}
+
+// parsePangolinConfig reads the routers out of Pangolin's document. Only
+// the exact empty object {}, which Pangolin 1.28.3 sends before any resource
+// exists, or a document without an http section, such as one with only TCP
+// resources, means no routers. Anything else that is not a full Traefik
+// configuration, such as {"error":"..."}, {"http":null} or an http section
+// whose routers are not an object, is refused, because reading it as "no
+// routers" would remove every published hostname.
+func parsePangolinConfig(body []byte) (map[string]Router, error) {
+	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
+		return nil, errBadPangolinConfig
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil {
+		return nil, errBadPangolinConfig
+	}
+	for key, raw := range top {
+		if !pangolinSections[key] || !isObject(raw) {
+			return nil, errBadPangolinConfig
+		}
+	}
+	rawHTTP, ok := top["http"]
+	if !ok {
+		return map[string]Router{}, nil
+	}
+	var section map[string]json.RawMessage
+	if json.Unmarshal(rawHTTP, &section) != nil {
+		return nil, errBadPangolinConfig
+	}
+	rawRouters, ok := section["routers"]
+	if !ok {
+		return map[string]Router{}, nil
+	}
+	if !isObject(rawRouters) {
+		return nil, errBadPangolinConfig
+	}
+	var routers map[string]Router
+	if json.Unmarshal(rawRouters, &routers) != nil {
+		return nil, errBadPangolinConfig
+	}
+	for name, r := range routers {
+		if name == "" || strings.TrimSpace(r.Rule) == "" {
+			return nil, errBadPangolinConfig
+		}
+	}
+	return routers, nil
+}
+
+func isObject(raw json.RawMessage) bool {
+	return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{"))
 }
 
 // Routers returns the HTTP routers Pangolin publishes, sorted by name.
 // Pangolin only publishes active resources, so each router is enabled.
 func (c *PangolinClient) Routers(ctx context.Context) ([]Router, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/traefik-config", nil)
-	if err != nil {
-		return nil, fmt.Errorf("pangolin request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
+	header := http.Header{}
 	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+		header.Set("Authorization", "Bearer "+c.token)
 	}
-	resp, err := c.http.Do(req)
+	body, err := get(ctx, c.http, "pangolin", c.base+"/traefik-config", header, c.sleep)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("pangolin API is unreachable")
+		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil, fmt.Errorf("pangolin API returned HTTP %d", resp.StatusCode)
+	found, err := parsePangolinConfig(body)
+	if err != nil {
+		return nil, err
 	}
-	const maxBody = 32 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if err != nil || len(body) > maxBody {
-		return nil, errors.New("pangolin API response was interrupted or too large")
-	}
-	var cfg pangolinConfig
-	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) || json.Unmarshal(body, &cfg) != nil {
-		return nil, errors.New("pangolin API returned an invalid Traefik configuration")
-	}
-	if cfg.HTTP == nil {
-		// Pangolin 1.28.3 answers {} when it has no resources at all.
-		return []Router{}, nil
-	}
-	routers := make([]Router, 0, len(cfg.HTTP.Routers))
-	for _, name := range slices.Sorted(maps.Keys(cfg.HTTP.Routers)) {
-		r := cfg.HTTP.Routers[name]
+	routers := make([]Router, 0, len(found))
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		r := found[name]
 		r.Name, r.Provider, r.Status = name, "pangolin", "enabled"
 		routers = append(routers, r)
 	}

@@ -27,6 +27,17 @@ const (
 	StatusPattern        = "pattern-rule"
 	StatusInvalid        = "invalid"
 	StatusShadowed       = "shadowed"
+	// StatusRemoving is a hostname that is still on the tunnel although no
+	// router publishes it any more, such as while syncing is paused.
+	StatusRemoving = "removing"
+)
+
+// Route states of a hostname on the tunnel.
+const (
+	RouteLive     = "live"
+	RoutePending  = "pending"
+	RouteRemoving = "removing"
+	RouteFailed   = "failed"
 )
 
 // DNS states of a published host.
@@ -52,7 +63,15 @@ type Host struct {
 	Reason      string   `json:"reason,omitempty"`
 	NoTLSVerify bool     `json:"noTLSVerify"`
 	HTTP2Origin bool     `json:"http2Origin"`
-	Protected   bool     `json:"protected"`
+	// Protected is set when Pangolin's auth check (badger) is on every
+	// router that serves the hostname, and ProtectedPartly when it is on
+	// some of them only, such as a public path beside a protected one.
+	Protected       bool `json:"protected"`
+	ProtectedPartly bool `json:"protectedPartly"`
+	// Route says whether the tunnel already has this hostname's route:
+	// live, pending (the next sync adds it), removing (still on the tunnel,
+	// the next sync removes it) or failed (the last write did not land).
+	Route string `json:"route,omitempty"`
 	// PangolinUI marks Pangolin's own dashboard and API.
 	PangolinUI bool                `json:"pangolinUI"`
 	Override   *store.HostOverride `json:"override,omitempty"`
@@ -61,7 +80,7 @@ type Host struct {
 
 // DNSChange is one planned DNS change.
 type DNSChange struct {
-	Action   string `json:"action"` // create, update, delete, conflict
+	Action   string `json:"action"` // create, update, replace, delete, conflict
 	ZoneID   string `json:"zoneId"`
 	Zone     string `json:"zone,omitempty"`
 	Name     string `json:"name"`
@@ -70,6 +89,10 @@ type DNSChange struct {
 	From     string `json:"from,omitempty"`
 	To       string `json:"to,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	// Remove holds, for a replace, the records that share the name with the
+	// one being repointed. They are removed first, because a CNAME cannot
+	// share its name, and put back if the repoint fails.
+	Remove []cloudflare.DNSRecord `json:"remove,omitempty"`
 }
 
 // Plan is the difference between the desired and the current state.
@@ -80,12 +103,20 @@ type Plan struct {
 	IngressAdded   []string                 `json:"ingressAdded"`
 	IngressRemoved []string                 `json:"ingressRemoved"`
 	// IngressKept names routes added outside this service. They stay.
-	IngressKept []string    `json:"ingressKept"`
+	IngressKept []string `json:"ingressKept"`
+	// IngressHeld names routes this service published before that a router
+	// with an unreadable rule may still need. They stay until it is fixed.
+	IngressHeld []string    `json:"ingressHeld"`
 	DNS         []DNSChange `json:"dns"`
 	Warnings    []string    `json:"warnings"`
+	// Unreadable lists the zones whose DNS records could not be read. Their
+	// hosts get no DNS changes, and the sync counts as incomplete.
+	Unreadable []string `json:"unreadableZones"`
 
 	// desired is the fingerprint of the routes this service manages.
 	desired string
+	// current is the tunnel's ingress list the plan was made from.
+	current []cloudflare.IngressRule
 }
 
 // Changes counts the changes the plan would make.
@@ -130,12 +161,17 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 	}
 
 	offEntry, offStatus := map[string][]string{}, map[string]bool{}
+	// cover counts, per hostname, the routers that serve it and how many of
+	// them run Pangolin's auth check.
+	type coverage struct{ serving, protected int }
+	cover := map[string]*coverage{}
 	for _, router := range routers {
 		parsed, err := traefik.ParseRule(router.Rule)
-		protected := hasSSO(router.Middlewares)
 		if err != nil || (len(parsed.Hosts) == 0 && parsed.Pattern) {
 			continue
 		}
+		status, reason := routerStatus(cfg, router)
+		protected := hasSSO(router.Middlewares)
 		for _, name := range parsed.Hosts {
 			h, isNew := byName[name], false
 			if h == nil {
@@ -159,7 +195,17 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 				offStatus[name] = true
 			} else {
 				h.Routers = append(h.Routers, router.Name)
-				h.Protected = h.Protected || protected
+				if status == StatusPublished {
+					c := cover[name]
+					if c == nil {
+						c = &coverage{}
+						cover[name] = c
+					}
+					c.serving++
+					if protected {
+						c.protected++
+					}
+				}
 				if offStatus[name] {
 					// Traefik lists "x-router-redirect" before "x-router", so
 					// the router that counts can arrive second.
@@ -170,7 +216,6 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 			if !isNew && h.Status == StatusPublished {
 				continue
 			}
-			status, reason := routerStatus(cfg, router)
 			if status == StatusPublished || isNew {
 				h.Status, h.Reason = status, reason
 			}
@@ -182,6 +227,10 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		h := byName[name]
 		if h.Source != "manual" && len(h.Routers) == 0 {
 			h.Routers = offEntry[name]
+		}
+		if c := cover[name]; c != nil && h.Source != "manual" {
+			h.Protected = c.protected == c.serving
+			h.ProtectedPartly = c.protected > 0 && c.protected < c.serving
 		}
 		if h.Source != "manual" {
 			if h.Status == StatusPublished {
@@ -214,7 +263,7 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		if h.HTTP2Origin {
 			or.HTTP2Origin = boolPtr(true)
 		}
-		if *or != (cloudflare.OriginRequest{}) {
+		if !or.IsZero() {
 			rule.OriginRequest = or
 		}
 		ingress = append(ingress, rule)
@@ -255,6 +304,22 @@ func routerStatus(cfg *config.Config, r traefik.Router) (string, string) {
 		return StatusTLSSkipped, "router " + r.Name + " has TLS and SKIP_TLS_ROUTES is on"
 	}
 	return StatusPublished, ""
+}
+
+// UnreadableRouters names the routers that would be published but whose rule
+// this service cannot read. Their hostnames are unknown, so a sync keeps the
+// routes it published before instead of removing them.
+func UnreadableRouters(cfg *config.Config, routers []traefik.Router) []string {
+	var names []string
+	for _, r := range routers {
+		if !r.Enabled() || !r.OnEntrypoint(cfg.TraefikEntrypoints) {
+			continue
+		}
+		if _, err := traefik.ParseRule(r.Rule); err != nil {
+			names = append(names, r.Name)
+		}
+	}
+	return names
 }
 
 // classify checks hostname validity, ignore patterns and the zone.
@@ -303,7 +368,7 @@ type DNSReader interface {
 // A zone that cannot be read gets no changes, and its hosts show DNS unknown.
 // Cleanup never removes the records of kept, the routes added outside this
 // service.
-func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Host, kept []string) ([]DNSChange, []string) {
+func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Host, kept []string) ([]DNSChange, []string, []string) {
 	target := cfg.TunnelTarget()
 	wanted := map[string]bool{}
 	for _, name := range kept {
@@ -315,10 +380,11 @@ func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Hos
 		}
 	}
 	var changes []DNSChange
-	var warnings []string
+	var warnings, unreadable []string
 	for _, zone := range cfg.Zones {
 		records, err := dns.DNSRecords(ctx, zone.ID)
 		if err != nil {
+			unreadable = append(unreadable, cmp.Or(zone.Domain, zone.ID))
 			warnings = append(warnings, "could not read DNS records for "+cmp.Or(zone.Domain, zone.ID)+": "+err.Error())
 			for i := range hosts {
 				if hosts[i].ZoneID == zone.ID && hosts[i].Status == StatusPublished {
@@ -369,7 +435,7 @@ func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Hos
 			}
 		}
 	}
-	return changes, warnings
+	return changes, warnings, unreadable
 }
 
 func planHost(cfg *config.Config, zone config.Zone, host, target string, existing []cloudflare.DNSRecord) []DNSChange {
@@ -385,9 +451,7 @@ func planHost(cfg *config.Config, zone config.Zone, host, target string, existin
 		if ours && r.Proxied != nil && *r.Proxied {
 			return nil
 		}
-		// A CNAME to another tunnel is moved to this one, as before.
-		tunnel := r.Type == "CNAME" && strings.HasSuffix(strings.ToLower(r.Content), ".cfargotunnel.com")
-		if ours || tunnel || cfg.DNSOverwrite {
+		if ours || cfg.DNSOverwrite {
 			c := base
 			c.Action, c.RecordID, c.From = "update", r.ID, r.Type+" "+r.Content
 			c.Reason = map[bool]string{true: "turn on the Cloudflare proxy", false: "point the record at this tunnel"}[ours]
@@ -397,21 +461,17 @@ func planHost(cfg *config.Config, zone config.Zone, host, target string, existin
 	if !cfg.DNSOverwrite {
 		c := base
 		c.Action, c.From = "conflict", describe(existing)
-		c.Reason = "an existing record does not point at a tunnel; set DNS_OVERWRITE=true to replace it"
+		c.Reason = "an existing record does not point at this tunnel; set DNS_OVERWRITE=true to replace it"
 		return []DNSChange{c}
 	}
-	// Overwrite: remove the extra records, then repoint the first one.
-	var out []DNSChange
-	for _, r := range existing[1:] {
-		out = append(out, DNSChange{
-			Action: "delete", ZoneID: zone.ID, Zone: zone.Domain, Name: host, RecordID: r.ID,
-			Type: r.Type, From: r.Content, Reason: "replaced by the tunnel record",
-		})
-	}
+	// Overwrite several records, such as an A and AAAA pair: one replace
+	// removes the others and repoints the first, and undoes the removals if
+	// the repoint fails.
 	c := base
-	c.Action, c.RecordID, c.From = "update", existing[0].ID, describe(existing)
+	c.Action, c.RecordID, c.From = "replace", existing[0].ID, describe(existing)
+	c.Remove = slices.Clone(existing[1:])
 	c.Reason = "replace existing records with the tunnel record"
-	return append(out, c)
+	return []DNSChange{c}
 }
 
 func describe(records []cloudflare.DNSRecord) string {
@@ -423,10 +483,12 @@ func describe(records []cloudflare.DNSRecord) string {
 }
 
 // OtherRules returns the routes in current that this service did not add,
-// such as ones made by hand in Cloudflare, in their order. A sync keeps them.
-// A route is this service's when its hostname is published now, was put on
-// the tunnel by an earlier sync (managed), has a dashboard rule, or when it
-// points at Traefik, which covers routes made by version 1.x.
+// such as ones made by hand in Cloudflare, in their order. A sync keeps them,
+// every field included. This service only ever adds a whole hostname, so a
+// route with a path is never its own. A hostname route is this service's
+// when the hostname is published now, was put on the tunnel by an earlier
+// sync (managed), has a dashboard rule, or when it points at Traefik, which
+// covers routes made by version 1.x. The final catch-all is left to Arrange.
 func OtherRules(cfg *config.Config, current []cloudflare.IngressRule, hosts []Host, managed []string, rules []store.Rule) []cloudflare.IngressRule {
 	ours := map[string]bool{}
 	for _, h := range hosts {
@@ -444,7 +506,7 @@ func OtherRules(cfg *config.Config, current []cloudflare.IngressRule, hosts []Ho
 	var out []cloudflare.IngressRule
 	for _, r := range current {
 		name := config.NormalizeHost(r.Hostname)
-		if name == "" || ours[name] || sameService(r.Service) == traefikService {
+		if r.Path == "" && (name == "" || ours[name] || sameService(r.Service) == traefikService) {
 			continue
 		}
 		r.Hostname = name
@@ -453,21 +515,86 @@ func OtherRules(cfg *config.Config, current []cloudflare.IngressRule, hosts []Ho
 	return out
 }
 
+// HeldRules returns the hostname routes in current that this service put
+// there and that are no longer published. Plan keeps them while a router has
+// an unreadable rule, since that router may still serve them.
+func HeldRules(cfg *config.Config, current []cloudflare.IngressRule, hosts []Host, managed []string) []cloudflare.IngressRule {
+	published, mine := map[string]bool{}, map[string]bool{}
+	for _, h := range hosts {
+		if h.Status == StatusPublished {
+			published[h.Hostname] = true
+		}
+	}
+	for _, name := range managed {
+		mine[config.NormalizeHost(name)] = true
+	}
+	traefikService := sameService(cfg.TraefikServiceEndpoint)
+	var out []cloudflare.IngressRule
+	for _, r := range current {
+		name := config.NormalizeHost(r.Hostname)
+		if r.Path != "" || name == "" || published[name] {
+			continue
+		}
+		if mine[name] || sameService(r.Service) == traefikService {
+			r.Hostname = name
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func sameService(s string) string {
 	return strings.TrimRight(strings.ToLower(strings.TrimSpace(s)), "/")
 }
 
-// WithOtherRules puts others after the managed routes, before the final
-// catch-all rule.
-func WithOtherRules(desired, others []cloudflare.IngressRule) []cloudflare.IngressRule {
-	if len(others) == 0 {
-		return desired
-	}
+// Arrange builds the ingress list the tunnel gets: the managed routes from
+// desired, then extra (routes kept from Cloudflare), ordered so that no rule
+// is hidden by a broader one, then a catch-all. cloudflared uses the first
+// rule that matches, so a route with a path comes before the whole hostname,
+// an exact hostname before any wildcard, and a narrower wildcard before a
+// broader one. Rules of the same rank keep their order. The catch-all is the
+// one the tunnel has, so a custom one stays, or a 404 when it has none.
+func Arrange(desired, extra, current []cloudflare.IngressRule) []cloudflare.IngressRule {
 	n := len(desired) - 1
-	out := make([]cloudflare.IngressRule, 0, len(desired)+len(others))
-	out = append(out, desired[:n]...)
-	out = append(out, others...)
-	return append(out, desired[n])
+	body := make([]cloudflare.IngressRule, 0, n+len(extra)+1)
+	body = append(body, desired[:n]...)
+	body = append(body, extra...)
+	slices.SortStableFunc(body, func(a, b cloudflare.IngressRule) int {
+		if c := cmp.Compare(rank(a), rank(b)); c != 0 {
+			return c
+		}
+		// Pathless rules for different hostnames never match the same
+		// request, so sorting them by name only keeps the list steady.
+		// Path rules keep the order they were written in.
+		if a.Path == "" && b.Path == "" {
+			return cmp.Compare(a.Hostname, b.Hostname)
+		}
+		return 0
+	})
+	catchAll := desired[n]
+	if len(current) > 0 {
+		if last := current[len(current)-1]; last.Hostname == "" && last.Path == "" && last.Service != "" {
+			catchAll = last
+		}
+	}
+	return append(body, catchAll)
+}
+
+// rank orders ingress rules from the most specific to the least.
+func rank(r cloudflare.IngressRule) int {
+	pathless := 0
+	if r.Path == "" {
+		pathless = 1
+	}
+	switch {
+	case r.Hostname == "":
+		return 1_000_000 + pathless // a path on any hostname
+	case strings.HasPrefix(r.Hostname, "*."):
+		// More labels is narrower: *.a.b.example.com before *.example.com.
+		labels := strings.Count(r.Hostname, ".")
+		return 1000 + 2*(255-labels) + pathless
+	}
+	return pathless
 }
 
 // DiffIngress reports whether current differs from desired, with the
@@ -503,7 +630,7 @@ func canonical(rules []cloudflare.IngressRule) string {
 	norm := make([]cloudflare.IngressRule, len(rules))
 	for i, r := range rules {
 		r.Hostname = config.NormalizeHost(r.Hostname)
-		if r.OriginRequest != nil && *r.OriginRequest == (cloudflare.OriginRequest{}) {
+		if r.OriginRequest != nil && r.OriginRequest.IsZero() {
 			r.OriginRequest = nil
 		}
 		norm[i] = r

@@ -89,6 +89,14 @@ func (c *Cloudflare) SetIngress(rules []cloudflare.IngressRule) {
 	c.config["ingress"] = b
 }
 
+// SetIngressJSON replaces the ingress rules with raw JSON, for rules with
+// fields that IngressRule does not name.
+func (c *Cloudflare) SetIngressJSON(raw string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.config["ingress"] = json.RawMessage(raw)
+}
+
 // Config returns the raw tunnel configuration.
 func (c *Cloudflare) Config() map[string]json.RawMessage {
 	c.mu.Lock()
@@ -255,6 +263,12 @@ func (c *Cloudflare) dns(w http.ResponseWriter, r *http.Request) {
 		if json.NewDecoder(r.Body).Decode(&rec) != nil {
 			cfWrite(w, 400, nil, nil)
 			return
+		}
+		for j, x := range c.records[zone] {
+			if j != i && strings.EqualFold(x.Name, rec.Name) && (x.Type == "CNAME" || rec.Type == "CNAME") {
+				cfWrite(w, 400, nil, nil) // a CNAME cannot share its name
+				return
+			}
 		}
 		rec.ID = id
 		c.records[zone][i] = rec
