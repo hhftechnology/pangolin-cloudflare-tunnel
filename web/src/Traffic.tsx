@@ -170,7 +170,7 @@ export function Traffic({
                 value={value}
                 aria-label={label}
               >
-                {label.replace(/^Last /, "")}
+                {value === "1h" ? "1 hour" : label.replace(/^Last /, "")}
               </SegmentedControl.Item>
             ))}
           </SegmentedControl>
