@@ -6,7 +6,7 @@
 // from test/live/.env. Nothing here runs in CI.
 //
 // What it may touch, and nothing else:
-//   - one tunnel it creates, named pct-live-test-<time>, which it deletes;
+//   - one tunnel it creates, named pct-live-test-<random>, which it deletes;
 //   - DNS records under LIVE_TEST_DOMAIN that point at that tunnel.
 //
 // It refuses to start if any DNS record already exists under
@@ -15,6 +15,7 @@ package live
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -26,15 +27,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
 const (
 	tunnelPrefix = "pct-live-test-"
-	project      = "pct-live-test"
+	ledgerPath   = "work/report.json"
 	dashboard    = "http://127.0.0.1:18580"
 	pangolinAPI  = "http://127.0.0.1:14000/api/v1"
 	adminEmail   = "admin@pct-live-test.invalid"
@@ -43,7 +46,11 @@ const (
 	adminPassword = "Live-test-0nly!"
 )
 
-var httpClient = &http.Client{Timeout: 30 * time.Second}
+var httpClient = &http.Client{
+	Timeout:       30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+var providerID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 type settings struct {
 	token, account, zone, domain string
@@ -70,6 +77,9 @@ func load(t *testing.T) settings {
 		slices.Sort(missing)
 		t.Fatalf("set %s in test/live/.env", strings.Join(missing, ", "))
 	}
+	if !providerID.MatchString(s.account) || !providerID.MatchString(s.zone) {
+		t.Fatal("Cloudflare account and zone IDs must contain only letters, digits, underscores, or hyphens")
+	}
 	// A subdomain, never a zone apex such as example.com.
 	if labels := strings.Split(s.domain, "."); len(labels) < 3 || slices.Contains(labels, "") || strings.ContainsAny(s.domain, "*/ :") {
 		t.Fatalf("LIVE_TEST_DOMAIN must be a subdomain such as pct-test.example.com, not %q", s.domain)
@@ -81,7 +91,7 @@ func load(t *testing.T) settings {
 // The service under test uses its own client.
 type cf struct {
 	settings
-	t *testing.T
+	ctx context.Context
 }
 
 type cfRecord struct {
@@ -107,7 +117,11 @@ func (c cf) do(method, path string, body, out any) error {
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, "https://api.cloudflare.com/client/v4"+path, rd)
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background() // Cleanup must still run after t.Context ends.
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://api.cloudflare.com/client/v4"+path, rd)
 	if err != nil {
 		return err
 	}
@@ -179,19 +193,119 @@ func (c cf) ingress(tunnel string) ([]map[string]any, error) {
 // ledger records what the test created in Cloudflare and what it removed,
 // for the report at the end.
 type ledger struct {
+	Account string     `json:"account"`
+	Zone    string     `json:"zone"`
+	Domain  string     `json:"domain"`
+	Project string     `json:"project"`
 	Tunnel  cfTunnel   `json:"tunnel"`
+	Started bool       `json:"stackAttempted"`
 	Created []cfRecord `json:"recordsCreated"`
 	Removed []string   `json:"recordsRemoved"`
 	Left    []cfRecord `json:"recordsLeft"`
 	Deleted bool       `json:"tunnelDeleted"`
 }
 
+func (l ledger) validate(s settings) error {
+	if l.Account != s.account || l.Zone != s.zone || l.Domain != s.domain {
+		return errors.New("ledger belongs to a different account, zone, or domain")
+	}
+	if !providerID.MatchString(l.Account) || !providerID.MatchString(l.Zone) ||
+		!strings.HasPrefix(l.Project, tunnelPrefix) || !providerID.MatchString(l.Project) ||
+		l.Project != l.Tunnel.Name || !providerID.MatchString(l.Tunnel.ID) {
+		return errors.New("ledger lacks a verified exact tunnel identity")
+	}
+	return nil
+}
+
 func (l *ledger) saw(records []cfRecord) {
 	for _, r := range records {
+		if !l.owns(r) {
+			continue
+		}
 		if !slices.ContainsFunc(l.Created, func(c cfRecord) bool { return c.ID == r.ID }) {
 			l.Created = append(l.Created, r)
 		}
 	}
+}
+
+// Ownership requires an exact fixture name in a preflight-verified empty
+// namespace and that the record still targets the exact run tunnel.
+func (l ledger) owns(r cfRecord) bool {
+	name := strings.ToLower(strings.TrimSuffix(r.Name, "."))
+	return providerID.MatchString(r.ID) && r.Type == "CNAME" &&
+		(name == "grafana."+l.Domain || name == "files."+l.Domain) &&
+		strings.EqualFold(strings.TrimSuffix(r.Content, "."), l.Tunnel.ID+".cfargotunnel.com")
+}
+
+func (l ledger) save() error {
+	raw, err := json.MarshalIndent(l, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(ledgerPath), ".report-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(append(raw, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), ledgerPath); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(ledgerPath))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func readLedger() (ledger, error) {
+	var l ledger
+	f, err := os.Open(ledgerPath)
+	if err != nil {
+		return l, err
+	}
+	defer f.Close()
+	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&l); err != nil {
+		return l, fmt.Errorf("read cleanup ledger: %w", err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return l, errors.New("cleanup ledger must contain exactly one JSON document")
+	}
+	return l, nil
+}
+
+// The lock is held until after t.Cleanup, so cleanup in another process
+// cannot tear down a run still using this workspace. The OS releases it
+// on exit, including when the process is interrupted.
+func lockRun(t *testing.T) {
+	t.Helper()
+	if err := os.MkdirAll("work", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod("work", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile("work/run.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		t.Fatalf("live workspace is busy or cannot be locked: %v", err)
+	}
+	t.Cleanup(func() { f.Close() })
 }
 
 func random(t *testing.T, n int) string {
@@ -241,12 +355,14 @@ func prepare(t *testing.T, s settings, configToken string) {
 // compose runs docker compose on this folder's stack. LIVE_COMPOSE_OVERRIDE
 // may name one more compose file, for a host that needs changes to the
 // stack, such as one whose kernel has no WireGuard for Gerbil.
-func compose(t *testing.T, env []string, args ...string) error {
+func compose(project string, env []string, args ...string) error {
 	files := []string{"compose", "-f", "compose.yml"}
 	if extra := os.Getenv("LIVE_COMPOSE_OVERRIDE"); extra != "" {
 		files = append(files, "-f", extra)
 	}
-	cmd := exec.Command("docker", append(append(files, "-p", project), args...)...)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", append(append(files, "-p", project), args...)...)
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -259,25 +375,39 @@ func compose(t *testing.T, env []string, args ...string) error {
 	return nil
 }
 
-func eventually(t *testing.T, what string, timeout time.Duration, check func() error) {
+func eventually(t *testing.T, what string, timeout time.Duration, check func(context.Context) error) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
 	for {
-		err := check()
-		if err == nil {
+		err := check(ctx)
+		if err == nil && ctx.Err() == nil {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: %v", what, err)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s: %v (last check: %v)", what, ctx.Err(), err)
+		case <-ticker.C:
 		}
-		time.Sleep(2 * time.Second)
 	}
 }
 
 func TestLiveCloudflare(t *testing.T) {
+	if os.Getenv("PCT_LIVE_MODE") != "run" {
+		t.Skip("explicit live execution via test/live/run.sh is required")
+	}
 	s := load(t)
-	c := cf{settings: s, t: t}
-	led := &ledger{}
+	c := cf{settings: s}
+	lockRun(t)
+	if prior, err := readLedger(); err == nil && !prior.Deleted {
+		t.Fatal("a prior run has an unfinished ledger; clean up that exact run before starting a new one")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	name := tunnelPrefix + random(t, 8)
+	led := &ledger{Account: s.account, Zone: s.zone, Domain: s.domain, Project: name, Tunnel: cfTunnel{Name: name}}
 
 	// 1. Refuse to start next to anything that already exists.
 	existing, err := c.recordsUnder()
@@ -293,10 +423,20 @@ func TestLiveCloudflare(t *testing.T) {
 	}
 
 	// 2. A throwaway tunnel, removed whatever happens next.
-	name := tunnelPrefix + time.Now().UTC().Format("20060102-150405")
+	if err := led.save(); err != nil {
+		t.Fatalf("recording run before mutation: %v", err)
+	}
+	var created cfTunnel
 	if err := c.do(http.MethodPost, "/accounts/"+s.account+"/cfd_tunnel",
-		map[string]string{"name": name, "config_src": "cloudflare"}, &led.Tunnel); err != nil {
-		t.Fatalf("creating the test tunnel: %v (check the token has Account Cloudflare Tunnel Edit)", err)
+		map[string]string{"name": name, "config_src": "cloudflare"}, &created); err != nil {
+		t.Fatalf("creating the test tunnel: %v (check the token has Account Cloudflare Tunnel Edit); verify the exact run before cleanup", err)
+	}
+	if created.Name != name || !providerID.MatchString(created.ID) {
+		t.Fatal("provider did not confirm the exact tunnel identity; inspect the exact run manually")
+	}
+	led.Tunnel = created
+	if err := led.save(); err != nil {
+		t.Fatalf("cannot persist exact tunnel %s (%s): %v; inspect this exact run manually", name, created.ID, err)
 	}
 	t.Logf("created tunnel %s (%s)", led.Tunnel.Name, led.Tunnel.ID)
 	target := led.Tunnel.ID + ".cfargotunnel.com"
@@ -306,7 +446,11 @@ func TestLiveCloudflare(t *testing.T) {
 		"PCT_LIVE_TUNNEL_ID=" + led.Tunnel.ID,
 		"PCT_LIVE_SETUP_TOKEN=" + setupToken,
 	}
-	t.Cleanup(func() { teardown(t, c, led, target, env) })
+	t.Cleanup(func() {
+		if err := teardown(c, led, env); err != nil {
+			t.Error(err)
+		}
+	})
 
 	prepare(t, s, configToken)
 	writeFile(t, "work/secrets/cloudflare_token", s.token, 0o644)
@@ -316,7 +460,11 @@ func TestLiveCloudflare(t *testing.T) {
 	writeFile(t, "work/dashboard-password", password, 0o600)
 
 	// 3. Pangolin, Gerbil, Traefik and the service.
-	if err := compose(t, env, "up", "--detach", "--build", "--wait", "--wait-timeout", "300"); err != nil {
+	led.Started = true
+	if err := led.save(); err != nil {
+		t.Fatalf("recording stack attempt: %v", err)
+	}
+	if err := compose(led.Project, env, "up", "--detach", "--build", "--wait", "--wait-timeout", "300"); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("dashboard on %s (password in test/live/work/dashboard-password)", dashboard)
@@ -325,8 +473,10 @@ func TestLiveCloudflare(t *testing.T) {
 	ids := p.seed(setupToken, s.domain)
 	grafana, files := "grafana."+s.domain, "files."+s.domain
 
-	published := func(host string, want bool) func() error {
-		return func() error {
+	published := func(host string, want bool) func(context.Context) error {
+		return func(ctx context.Context) error {
+			c := c
+			c.ctx = ctx
 			rules, err := c.ingress(led.Tunnel.ID)
 			if err != nil {
 				return err
@@ -336,6 +486,9 @@ func TestLiveCloudflare(t *testing.T) {
 				return err
 			}
 			led.saw(records)
+			if err := led.save(); err != nil {
+				return fmt.Errorf("persisting observed records: %w", err)
+			}
 			route := slices.ContainsFunc(rules, func(r map[string]any) bool { return r["hostname"] == host })
 			cname := slices.ContainsFunc(records, func(r cfRecord) bool {
 				return strings.EqualFold(r.Name, host) && r.Type == "CNAME" && strings.EqualFold(r.Content, target) && r.Proxied
@@ -354,8 +507,8 @@ func TestLiveCloudflare(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if last := rules[len(rules)-1]; last["hostname"] != nil || last["service"] != "http_status:404" {
-			t.Errorf("last rule = %v, want the 404 catch-all", last)
+		if len(rules) == 0 || rules[len(rules)-1]["hostname"] != nil || rules[len(rules)-1]["service"] != "http_status:404" {
+			t.Error("last rule must be the 404 catch-all")
 		}
 	})
 
@@ -363,20 +516,15 @@ func TestLiveCloudflare(t *testing.T) {
 	d.login()
 
 	t.Run("dashboard shows the routes as live", func(t *testing.T) {
-		eventually(t, "routes never showed as live", time.Minute, func() error {
-			for _, h := range d.state().Status.Hosts {
-				if (h.Hostname == grafana || h.Hostname == files) && h.Route != "live" {
-					return fmt.Errorf("%s route %q", h.Hostname, h.Route)
-				}
-			}
-			return nil
+		eventually(t, "routes never showed as live", time.Minute, func(ctx context.Context) error {
+			return requireLiveHosts(d.stateContext(ctx).Status.Hosts, grafana, files)
 		})
 	})
 
 	t.Run("removes a resource turned off in Pangolin", func(t *testing.T) {
 		p.must(http.MethodPost, fmt.Sprintf("/resource/%d", ids[files]), map[string]any{"enabled": false}, nil)
 		eventually(t, "the turned-off resource stayed in Cloudflare", 2*time.Minute, published(files, false))
-		if err := published(grafana, true)(); err != nil {
+		if err := published(grafana, true)(t.Context()); err != nil {
 			t.Errorf("the other resource was affected: %v", err)
 		}
 	})
@@ -385,7 +533,7 @@ func TestLiveCloudflare(t *testing.T) {
 		d.pause(true)
 		p.must(http.MethodPost, fmt.Sprintf("/resource/%d", ids[files]), map[string]any{"enabled": true}, nil)
 		d.waitPolls(3)
-		if err := published(files, false)(); err != nil {
+		if err := published(files, false)(t.Context()); err != nil {
 			t.Errorf("a paused service changed Cloudflare: %v", err)
 		}
 		d.pause(false)
@@ -398,106 +546,120 @@ func TestLiveCloudflare(t *testing.T) {
 	})
 }
 
-// teardown stops the stack, deletes every record under the test domain that
-// points at the test tunnel, deletes the tunnel, checks that both are gone
-// and writes what it did to work/report.json.
-func teardown(t *testing.T, c cf, led *ledger, target string, env []string) {
-	if os.Getenv("LIVE_KEEP_STACK") != "1" {
-		if err := compose(t, env, "down", "--volumes", "--remove-orphans"); err != nil {
-			t.Errorf("stopping the stack: %v", err)
+// teardown never sweeps tunnels by name or prefix. It deletes only the
+// journaled tunnel after reading that exact resource back and checking the
+// account and test name; DNS entries must still match this run.
+func teardown(c cf, led *ledger, env []string) error {
+	if err := led.validate(c.settings); err != nil {
+		return err
+	}
+	if led.Started {
+		if err := compose(led.Project, env, "down", "--volumes", "--remove-orphans"); err != nil {
+			return fmt.Errorf("not changing Cloudflare while stack shutdown is unverified: %w", err)
+		}
+		led.Started = false
+		if err := led.save(); err != nil {
+			return err
 		}
 	}
-	_ = os.RemoveAll("work/secrets")
-
-	records, err := c.recordsUnder()
-	if err != nil {
-		t.Errorf("listing records to remove: %v", err)
-	}
-	led.saw(slices.DeleteFunc(slices.Clone(records), func(r cfRecord) bool { return !strings.EqualFold(r.Content, target) }))
-	for _, r := range records {
-		if !strings.EqualFold(r.Content, target) {
-			continue // not ours: leave it and report it below
-		}
-		if err := c.do(http.MethodDelete, "/zones/"+c.zone+"/dns_records/"+r.ID, nil, nil); err != nil {
-			t.Errorf("deleting %s: %v", r.Name, err)
-			continue
-		}
-		led.Removed = append(led.Removed, r.ID)
-	}
-	if records, err = c.recordsUnder(); err != nil {
-		t.Errorf("checking the records are gone: %v", err)
-	}
-	led.Left = records
-	if len(records) > 0 {
-		t.Errorf("%d record(s) still exist under %s", len(records), c.domain)
-	}
-
-	if led.Tunnel.ID != "" {
-		path := "/accounts/" + c.account + "/cfd_tunnel/" + led.Tunnel.ID
-		if err := c.do(http.MethodDelete, path, nil, nil); err != nil {
-			t.Errorf("deleting the tunnel: %v", err)
-		}
-		var after cfTunnel
-		if err := c.do(http.MethodGet, path, nil, &after); err != nil {
-			t.Errorf("checking the tunnel is gone: %v", err)
-		}
-		led.Deleted = after.DeletedAt != ""
-		if !led.Deleted {
-			t.Errorf("tunnel %s was not deleted", led.Tunnel.Name)
+	for _, dir := range []string{"work/secrets", "work/pangolin", "work/traefik"} {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("remove temporary fixture files in %s: %w", dir, err)
 		}
 	}
-
-	b, _ := json.MarshalIndent(led, "", "  ")
-	writeFile(t, "work/report.json", string(b)+"\n", 0o644)
-	t.Logf("tunnel %s (%s): deleted %v", led.Tunnel.Name, led.Tunnel.ID, led.Deleted)
-	for _, r := range led.Created {
-		t.Logf("record %s %s (%s): removed %v", r.Type, r.Name, r.ID, slices.Contains(led.Removed, r.ID))
+	if err := os.Remove("work/dashboard-password"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove temporary dashboard password: %w", err)
 	}
-	for _, r := range led.Left {
-		t.Logf("still present: %s %s", r.Type, r.Name)
-	}
+	return cleanupCloudflare(c, led, led.save)
 }
 
-// TestCleanupLeftovers removes what an interrupted run left behind: tunnels
-// named pct-live-test-* and the records under the test domain that point at
-// them. Run it with: ./run.sh cleanup
-func TestCleanupLeftovers(t *testing.T) {
-	s := load(t)
-	c := cf{settings: s, t: t}
-	var tunnels []cfTunnel
-	if err := c.do(http.MethodGet, "/accounts/"+s.account+"/cfd_tunnel?is_deleted=false&per_page=1000", nil, &tunnels); err != nil {
-		t.Fatal(err)
+type cleanupProvider interface {
+	do(method, path string, body, out any) error
+	recordsUnder() ([]cfRecord, error)
+}
+
+func cleanupCloudflare(c cleanupProvider, led *ledger, save func() error) error {
+	path := "/accounts/" + led.Account + "/cfd_tunnel/" + led.Tunnel.ID
+	var current cfTunnel
+	if err := c.do(http.MethodGet, path, nil, &current); err != nil {
+		return fmt.Errorf("verify exact tunnel: %w", err)
 	}
-	targets := map[string]cfTunnel{}
-	for _, tun := range tunnels {
-		if strings.HasPrefix(tun.Name, tunnelPrefix) {
-			targets[strings.ToLower(tun.ID)+".cfargotunnel.com"] = tun
-		}
+	if current.ID != led.Tunnel.ID || current.Name != led.Tunnel.Name {
+		return errors.New("provider tunnel does not match the run ledger")
 	}
 	records, err := c.recordsUnder()
 	if err != nil {
-		t.Fatal(err)
+		return err
+	}
+	led.saw(records)
+	if err := save(); err != nil {
+		return err
 	}
 	for _, r := range records {
-		if _, ours := targets[strings.ToLower(r.Content)]; !ours {
-			t.Logf("leaving %s %s: it does not point at a test tunnel", r.Type, r.Name)
+		if !led.owns(r) {
 			continue
 		}
-		if err := c.do(http.MethodDelete, "/zones/"+s.zone+"/dns_records/"+r.ID, nil, nil); err != nil {
-			t.Errorf("deleting %s: %v", r.Name, err)
-		} else {
-			t.Logf("deleted %s %s", r.Type, r.Name)
+		recordPath := "/zones/" + led.Zone + "/dns_records/" + r.ID
+		var current cfRecord
+		if err := c.do(http.MethodGet, recordPath, nil, &current); err != nil {
+			return fmt.Errorf("verify fixture record %s: %w", r.Name, err)
+		}
+		if current.ID != r.ID || !strings.EqualFold(current.Name, r.Name) || !led.owns(current) {
+			return fmt.Errorf("fixture record %s changed since listing; refusing deletion", r.Name)
+		}
+		if err := c.do(http.MethodDelete, recordPath, nil, nil); err != nil {
+			return fmt.Errorf("delete fixture record %s: %w", r.Name, err)
+		}
+		led.Removed = append(led.Removed, r.ID)
+		if err := save(); err != nil {
+			return err
 		}
 	}
-	for _, tun := range targets {
-		if err := c.do(http.MethodDelete, "/accounts/"+s.account+"/cfd_tunnel/"+tun.ID, nil, nil); err != nil {
-			t.Errorf("deleting tunnel %s: %v", tun.Name, err)
-		} else {
-			t.Logf("deleted tunnel %s", tun.Name)
+	led.Left, err = c.recordsUnder()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(led.Left, led.owns) {
+		return errors.New("fixture DNS records remain; not deleting the tunnel")
+	}
+	// An unexpected name aimed at this tunnel also needs manual intervention.
+	if slices.ContainsFunc(led.Left, func(r cfRecord) bool {
+		return strings.EqualFold(strings.TrimSuffix(r.Content, "."), led.Tunnel.ID+".cfargotunnel.com")
+	}) {
+		if err := save(); err != nil {
+			return err
+		}
+		return errors.New("an unowned DNS record targets this tunnel; inspect it before deleting the tunnel")
+	}
+	if current.DeletedAt == "" {
+		if err := c.do(http.MethodDelete, path, nil, nil); err != nil {
+			return fmt.Errorf("delete exact tunnel: %w", err)
 		}
 	}
-	if len(targets) == 0 {
-		t.Log("no test tunnels left")
+	var after cfTunnel
+	if err := c.do(http.MethodGet, path, nil, &after); err != nil {
+		return fmt.Errorf("confirm tunnel removal: %w", err)
+	}
+	if after.DeletedAt == "" || after.ID != led.Tunnel.ID || after.Name != led.Tunnel.Name {
+		return errors.New("tunnel deletion was not confirmed")
+	}
+	led.Deleted = true
+	return save()
+}
+
+func TestCleanupLeftovers(t *testing.T) {
+	if os.Getenv("PCT_LIVE_MODE") != "cleanup" {
+		t.Skip("explicit cleanup via test/live/run.sh cleanup is required")
+	}
+	s := load(t)
+	lockRun(t)
+	led, err := readLedger()
+	if err != nil {
+		t.Fatalf("no usable exact run ledger: %v; refusing to discover or delete tunnels by prefix", err)
+	}
+	env := []string{"PCT_LIVE_TUNNEL_ID=" + led.Tunnel.ID, "PCT_LIVE_SETUP_TOKEN=cleanup-placeholder"}
+	if err := teardown(cf{settings: s}, &led, env); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -509,14 +671,14 @@ type pangolin struct {
 	cookie string
 }
 
-func (p *pangolin) call(method, path string, body any) (int, json.RawMessage, string) {
+func (p *pangolin) call(ctx context.Context, method, path string, body any) (int, json.RawMessage, string) {
 	p.t.Helper()
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, pangolinAPI+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, pangolinAPI+path, rd)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -555,7 +717,7 @@ func (p *pangolin) call(method, path string, body any) (int, json.RawMessage, st
 
 func (p *pangolin) must(method, path string, body, out any) {
 	p.t.Helper()
-	code, data, msg := p.call(method, path, body)
+	code, data, msg := p.call(p.t.Context(), method, path, body)
 	if code < 200 || code >= 300 {
 		p.t.Fatalf("Pangolin %s %s: %d %s", method, path, code, msg)
 	}
@@ -570,8 +732,8 @@ func (p *pangolin) must(method, path string, body, out any) {
 // resources, and returns their IDs by hostname.
 func (p *pangolin) seed(setupToken, domain string) map[string]int {
 	t := p.t
-	eventually(t, "Pangolin's API never came up", 3*time.Minute, func() error {
-		if code, _, msg := p.call(http.MethodGet, "/auth/initial-setup-complete", nil); code != http.StatusOK {
+	eventually(t, "Pangolin's API never came up", 3*time.Minute, func(ctx context.Context) error {
+		if code, _, msg := p.call(ctx, http.MethodGet, "/auth/initial-setup-complete", nil); code != http.StatusOK {
 			return fmt.Errorf("%d %s", code, msg)
 		}
 		return nil
@@ -616,25 +778,40 @@ type dash struct {
 	csrf     string
 }
 
+type dashboardHost struct {
+	Hostname string `json:"hostname"`
+	Route    string `json:"route"`
+}
+
+func requireLiveHosts(hosts []dashboardHost, expected ...string) error {
+	matches := make(map[string]string, len(hosts))
+	for _, host := range hosts {
+		matches[host.Hostname] = host.Route
+	}
+	for _, name := range expected {
+		if matches[name] != "live" {
+			return fmt.Errorf("required host %s missing or not live (route %q)", name, matches[name])
+		}
+	}
+	return nil
+}
+
 type dashState struct {
 	Status struct {
-		Paused   bool   `json:"paused"`
-		LastPoll string `json:"lastPoll"`
-		Hosts    []struct {
-			Hostname string `json:"hostname"`
-			Route    string `json:"route"`
-		} `json:"hosts"`
+		Paused   bool            `json:"paused"`
+		LastPoll string          `json:"lastPoll"`
+		Hosts    []dashboardHost `json:"hosts"`
 	} `json:"status"`
 }
 
-func (d *dash) call(method, path string, body, out any) {
+func (d *dash) call(ctx context.Context, method, path string, body, out any) {
 	d.t.Helper()
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, dashboard+"/api"+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, dashboard+"/api"+path, rd)
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -667,26 +844,27 @@ func (d *dash) login() {
 	var s struct {
 		CSRF string `json:"csrfToken"`
 	}
-	d.call(http.MethodPost, "/login", map[string]string{"password": d.password}, &s)
+	d.call(d.t.Context(), http.MethodPost, "/login", map[string]string{"password": d.password}, &s)
 	d.csrf = s.CSRF
 }
 
-func (d *dash) state() dashState {
+func (d *dash) state() dashState { return d.stateContext(d.t.Context()) }
+func (d *dash) stateContext(ctx context.Context) dashState {
 	var s dashState
-	d.call(http.MethodGet, "/state", nil, &s)
+	d.call(ctx, http.MethodGet, "/state", nil, &s)
 	return s
 }
 
 func (d *dash) pause(on bool) {
-	d.call(http.MethodPut, "/pause", map[string]bool{"paused": on}, nil)
+	d.call(d.t.Context(), http.MethodPut, "/pause", map[string]bool{"paused": on}, nil)
 }
 
 // waitPolls waits until the service has finished n more polls.
 func (d *dash) waitPolls(n int) {
 	last := d.state().Status.LastPoll
 	for range n {
-		eventually(d.t, "the service stopped polling", time.Minute, func() error {
-			if now := d.state().Status.LastPoll; now != last {
+		eventually(d.t, "the service stopped polling", time.Minute, func(ctx context.Context) error {
+			if now := d.stateContext(ctx).Status.LastPoll; now != last {
 				last = now
 				return nil
 			}

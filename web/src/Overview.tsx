@@ -236,15 +236,11 @@ export function Overview({ ui }: { ui: Ui }) {
             <ul className="legend">
               <li>
                 <CircleCheck className="good" /> Published{" "}
-                <strong>{c.healthy}</strong>
+                <strong>{c.published}</strong>
               </li>
               <li>
                 <CircleMinus className="warn" /> Not published{" "}
-                <strong>{c.idle}</strong>
-              </li>
-              <li>
-                <CircleX className="problem" /> Need attention{" "}
-                <strong>{c.attention}</strong>
+                <strong>{c.unpublished}</strong>
               </li>
             </ul>
           </div>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileDiff, History } from "lucide-react";
 import { errorText, type DNSChange, type Plan, type Run } from "./api";
 import type { Ui } from "./App";
@@ -11,16 +11,33 @@ export function Activity({ ui }: { ui: Ui }) {
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
 
+  const pending = useRef<AbortController | undefined>(undefined);
+
+  useEffect(
+    () => () => {
+      pending.current?.abort();
+      pending.current = undefined;
+    },
+    [],
+  );
+
   async function preview() {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
     setChecking(true);
     setError("");
     try {
-      const plan = await ui.api.plan();
-      ui.show("Pending changes", <PlanView plan={plan} />);
+      const plan = await ui.api.plan(request.signal);
+      if (pending.current === request)
+        ui.show("Pending changes", <PlanView plan={plan} />);
     } catch (e) {
-      setError(errorText(e));
+      if (pending.current === request) setError(errorText(e));
     } finally {
-      setChecking(false);
+      if (pending.current === request) {
+        pending.current = undefined;
+        setChecking(false);
+      }
     }
   }
 
@@ -238,12 +255,13 @@ export function PlanView({ plan }: { plan: Plan }) {
 export function emptyRunText(run: Run) {
   switch (run.result) {
     case "unchanged":
-    case "success":
       return (
         "Cloudflare already matched. " +
         plural(run.published, "hostname") +
         " published."
       );
+    case "success":
+      return "Sync finished without listing any changes.";
     case "held":
       return "Nothing was changed. Use Sync now to apply it anyway.";
     case "dry-run":

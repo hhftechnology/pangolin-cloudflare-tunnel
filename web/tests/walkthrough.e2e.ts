@@ -4,9 +4,8 @@
 //   pnpm walkthrough                    # the real service with the fakes
 //   E2E_BASE_URL=http://127.0.0.1:18490 E2E_PASSWORD=... pnpm walkthrough
 //
-// Each step checks what it shows with web-first assertions. The pauses
-// between steps (WALKTHROUGH_DWELL_MS) only give a viewer time to read the
-// recording; no check depends on them.
+// Each step uses web-first assertions. For a paced review video, run
+// scripts/pace-walkthrough.sh on the per-step screenshots after testing.
 //
 // With WALKTHROUGH_FAKES=1 it also changes the fake Traefik to show a new
 // router being published and a Traefik outage. With WALKTHROUGH_PANGOLIN_API
@@ -26,7 +25,6 @@ import {
 } from "./e2e";
 
 const label = process.env.WALKTHROUGH_LABEL ?? "fakes";
-const dwell = Number(process.env.WALKTHROUGH_DWELL_MS ?? 3000);
 const fakes = process.env.WALKTHROUGH_FAKES === "1";
 const pangolin = process.env.WALKTHROUGH_PANGOLIN_API;
 const domain = process.env.WALKTHROUGH_DOMAIN ?? "example.com";
@@ -47,8 +45,6 @@ test(`walkthrough (${label})`, async ({ page, baseURL }, info) => {
         ),
         animations: "disabled",
       });
-      // Viewing time for the recording only.
-      await page.waitForTimeout(dwell);
     });
   }
 

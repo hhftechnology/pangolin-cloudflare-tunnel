@@ -285,9 +285,14 @@ func (c *Cloudflare) control(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + r.URL.Path {
 	case "GET /_fake/state":
 		c.mu.Lock()
-		state := map[string]any{"config": c.config, "records": c.records, "requests": c.requests, "healthy": c.healthy}
+		state, err := json.Marshal(map[string]any{"config": c.config, "records": c.records, "requests": c.requests, "healthy": c.healthy})
 		c.mu.Unlock()
-		writeJSON(w, state)
+		if err != nil {
+			http.Error(w, "could not encode fake state", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(state)
 	case "POST /_fake/reset":
 		c.mu.Lock()
 		zones := make([]string, 0, len(c.zones))

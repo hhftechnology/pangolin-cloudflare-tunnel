@@ -106,9 +106,9 @@ export function Form({
   return (
     <form
       className="stack"
-      noValidate
       onSubmit={async (event) => {
         event.preventDefault();
+        if (!event.currentTarget.reportValidity()) return;
         const data = new FormData(event.currentTarget);
         await run(() => action(data));
       }}

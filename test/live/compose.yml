@@ -7,7 +7,6 @@
 # The Cloudflare token reaches the service as a file (a compose secret), not
 # as an environment variable, so docker inspect doesn't show it. No port is
 # published beyond loopback.
-name: pct-live-test
 
 x-hardened: &hardened
   read_only: true
@@ -97,7 +96,3 @@ volumes:
   pangolin-db:
   gerbil-config:
   traefik-acme:
-
-networks:
-  default:
-    name: pct-live-test

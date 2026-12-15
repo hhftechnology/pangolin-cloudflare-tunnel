@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,6 +89,9 @@ type Engine struct {
 	liveKnown     bool
 	ingressFailed bool
 	held          map[string]bool
+	// managedPending preserves exact whole-host ownership when the live write
+	// succeeded but the state save failed. Nil means the store is current.
+	managedPending *[]string
 }
 
 // New returns an engine. It does nothing until Run is called.
@@ -138,6 +142,10 @@ func (e *Engine) Trigger(reason string) {
 func (e *Engine) Run(ctx context.Context) {
 	ticker := time.NewTicker(e.cfg.PollInterval)
 	defer ticker.Stop()
+	e.run(ctx, ticker.C)
+}
+
+func (e *Engine) run(ctx context.Context, ticks <-chan time.Time) {
 	nextResync := time.Time{}
 	reason := TriggerStartup
 	for {
@@ -148,8 +156,8 @@ func (e *Engine) Run(ctx context.Context) {
 		if reason == "" {
 			reason = TriggerChange
 		}
-		synced := e.Poll(ctx, reason, force)
-		if synced && e.cfg.ResyncInterval > 0 {
+		synced, held := e.poll(ctx, reason, force)
+		if (synced || held) && e.cfg.ResyncInterval > 0 {
 			nextResync = e.now().Add(e.cfg.ResyncInterval)
 			e.mu.Lock()
 			e.status.NextResync = nextResync
@@ -159,7 +167,7 @@ func (e *Engine) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks:
 		case reason = <-e.trigger:
 		}
 	}
@@ -172,6 +180,11 @@ func (e *Engine) Run(ctx context.Context) {
 // one Exclusive takes, so a sync never works from an older router list than
 // one already applied, and none starts once a pause has been saved.
 func (e *Engine) Poll(ctx context.Context, trigger string, force bool) bool {
+	synced, _ := e.poll(ctx, trigger, force)
+	return synced
+}
+
+func (e *Engine) poll(ctx context.Context, trigger string, force bool) (synced, held bool) {
 	e.syncMu.Lock()
 	defer e.syncMu.Unlock()
 	e.refreshTunnel(ctx, force)
@@ -184,11 +197,11 @@ func (e *Engine) Poll(ctx context.Context, trigger string, force bool) bool {
 		e.status.LastPoll, e.status.LastPollError = now, err.Error()
 		e.mu.Unlock()
 		e.log.Warn("could not read routers; Cloudflare left unchanged", "source", e.cfg.RouterSource(), "error", err)
-		return false
+		return false, false
 	}
 	st := e.store.Snapshot()
 	hosts, ingress := Desired(e.cfg, e.cfg.RouterSource(), routers, st)
-	fp := canonical(ingress)
+	fp := fingerprint(ingress, UnreadableRouters(e.cfg, routers))
 
 	e.mu.Lock()
 	e.status.LastPoll, e.status.LastPollError, e.status.Routers = now, "", len(routers)
@@ -207,10 +220,21 @@ func (e *Engine) Poll(ctx context.Context, trigger string, force bool) bool {
 	e.mu.Unlock()
 
 	if st.Paused || (!changed && !force) {
-		return false
+		return false, false
 	}
-	_, err = e.sync(ctx, trigger, routers)
-	return err == nil
+	run, err := e.sync(ctx, trigger, routers)
+	return err == nil, run.Result == "held"
+}
+
+// fingerprint includes unreadable router identities: removing one must
+// reconsider its previously held routes even when the parsed set is unchanged.
+func fingerprint(ingress []cloudflare.IngressRule, unreadable []string) string {
+	slices.Sort(unreadable)
+	var bad []byte
+	for _, name := range unreadable {
+		bad = strconv.AppendQuote(bad, name)
+	}
+	return canonical(ingress) + "\n" + string(bad)
 }
 
 // Exclusive runs fn while no sync runs, and before any later one starts. The
@@ -230,13 +254,13 @@ func (e *Engine) withRoutes(hosts []Host, st store.State) []Host {
 	if !e.liveKnown {
 		return hosts
 	}
-	published := map[string]bool{}
+	present := map[string]int{}
 	for i := range hosts {
 		h := &hosts[i]
+		present[h.Hostname] = i
 		if h.Status != StatusPublished {
 			continue
 		}
-		published[h.Hostname] = true
 		switch {
 		case e.live[h.Hostname]:
 			h.Route = RouteLive
@@ -247,20 +271,29 @@ func (e *Engine) withRoutes(hosts []Host, st store.State) []Host {
 		}
 	}
 	for _, name := range e.ours {
-		if published[name] || !e.live[name] || slices.ContainsFunc(hosts, func(h Host) bool { return h.Hostname == name }) {
+		if !e.live[name] {
 			continue
 		}
-		reason := "no router publishes it any more; the next sync removes it from the tunnel"
+		index, exists := present[name]
+		if exists && hosts[index].Status == StatusPublished {
+			continue
+		}
+		reason := "not selected for publication; the next sync removes it from the tunnel"
 		switch {
 		case e.held[name]:
 			reason = "kept on the tunnel because a router has a rule this service cannot read"
 		case st.Paused:
-			reason = "no router publishes it any more; it stays on the tunnel while syncing is paused"
+			reason = "not selected for publication; it stays on the tunnel while syncing is paused"
 		case e.ingressFailed:
-			reason = "no router publishes it any more; removing it from the tunnel failed and is retried"
+			reason = "not selected for publication; removing it from the tunnel failed and is retried"
 		}
-		hosts = append(hosts, Host{Hostname: name, Source: e.cfg.RouterSource(), Status: StatusRemoving,
-			Reason: reason, Route: RouteRemoving, Service: e.cfg.TraefikServiceEndpoint})
+		if exists {
+			h := &hosts[index]
+			h.Status, h.Route, h.Reason = StatusRemoving, RouteRemoving, reason
+		} else {
+			hosts = append(hosts, Host{Hostname: name, Source: e.cfg.RouterSource(), Status: StatusRemoving,
+				Reason: reason, Route: RouteRemoving, Service: e.cfg.TraefikServiceEndpoint})
+		}
 	}
 	slices.SortFunc(hosts, func(a, b Host) int { return strings.Compare(a.Hostname, b.Hostname) })
 	return hosts
@@ -299,6 +332,13 @@ func (e *Engine) Preview(ctx context.Context) (Plan, error) {
 func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, error) {
 	st := e.store.Snapshot()
 	hosts, ingress := Desired(e.cfg, e.cfg.RouterSource(), routers, st)
+	bad := UnreadableRouters(e.cfg, routers)
+	fp := fingerprint(ingress, bad)
+	e.mu.RLock()
+	if e.managedPending != nil {
+		st.Managed = *e.managedPending
+	}
+	e.mu.RUnlock()
 	current, err := e.cf.Ingress(ctx)
 	if err != nil {
 		return Plan{}, fmt.Errorf("read tunnel ingress: %w", err)
@@ -306,16 +346,23 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 	if err := checkIngress(current); err != nil {
 		return Plan{}, err
 	}
-	others := OtherRules(e.cfg, current, hosts, st.Managed, st.Rules)
+	ingress, err = mergeManagedIngress(e.cfg, ingress, current, st.Managed)
+	if err != nil {
+		return Plan{}, err
+	}
+	others := OtherRules(e.cfg, current, st.Managed)
 	var held []cloudflare.IngressRule
 	var warnings []string
-	if bad := UnreadableRouters(e.cfg, routers); len(bad) > 0 {
+	if len(bad) > 0 {
 		held = HeldRules(e.cfg, current, hosts, st.Managed)
 		warnings = append(warnings, fmt.Sprintf("router %s has a rule this service cannot read, so the routes it published before are kept until the rule is fixed",
 			strings.Join(bad, ", ")))
 	}
 	p := Plan{Hosts: hosts, Ingress: Arrange(ingress, slices.Concat(others, held), current), DNS: []DNSChange{},
-		Warnings: warnings, desired: canonical(ingress), current: current}
+		Warnings: warnings, desired: fp, current: current,
+		managed:      slices.Sorted(maps.Keys(hostnames(slices.Concat(ingress, held)))),
+		priorManaged: existingManaged(e.cfg, current, st.Managed),
+	}
 	for _, r := range others {
 		if r.Hostname != "" && !slices.Contains(p.IngressKept, r.Hostname) {
 			p.IngressKept = append(p.IngressKept, r.Hostname)
@@ -325,7 +372,11 @@ func (e *Engine) plan(ctx context.Context, routers []traefik.Router) (Plan, erro
 		p.IngressHeld = append(p.IngressHeld, r.Hostname)
 	}
 	p.IngressChanged, p.IngressAdded, p.IngressRemoved = DiffIngress(current, p.Ingress)
-	dns, dnsWarnings, unreadable := PlanDNS(ctx, e.cfg, e.cf, p.Hosts, slices.Concat(p.IngressKept, p.IngressHeld))
+	dnsKept := slices.Concat(p.IngressKept, p.IngressHeld)
+	if customCatchAll(current) {
+		dnsKept = append(dnsKept, "")
+	}
+	dns, dnsWarnings, unreadable := PlanDNS(ctx, e.cfg, e.cf, p.Hosts, dnsKept)
 	if dns != nil {
 		p.DNS = dns
 	}
@@ -380,9 +431,9 @@ func (p *Plan) fill() {
 	}
 }
 
-// Removals returns the hostnames the plan takes off the tunnel or out of
-// DNS, and the share of the tunnel's hostnames they are, in percent.
-func (p Plan) Removals() ([]string, int) {
+// removals returns the distinct names to remove and the denominator before
+// rounding. The decision must not truncate a fractional percentage.
+func (p Plan) removals() ([]string, int) {
 	removed, all := map[string]bool{}, map[string]bool{}
 	for _, r := range p.current {
 		if r.Hostname != "" {
@@ -401,7 +452,7 @@ func (p Plan) Removals() ([]string, int) {
 		return nil, 0
 	}
 	names := slices.Sorted(maps.Keys(removed))
-	return names, len(removed) * 100 / max(1, len(all))
+	return names, max(1, len(all))
 }
 
 // minHeldRemovals is the fewest removals the removal limit applies to, so
@@ -433,7 +484,7 @@ func (e *Engine) sync(ctx context.Context, trigger string, routers []traefik.Rou
 
 	run := store.Run{ID: store.NewID(), Trigger: trigger, StartedAt: e.now().UTC(), Operations: []store.Operation{}}
 	var p Plan
-	var err error
+	var err, ingressErr error
 	// A route edited in Cloudflare between reading and writing makes the
 	// write stop with nothing changed; plan once more from the new list.
 	for attempt := 0; ; attempt++ {
@@ -447,14 +498,13 @@ func (e *Engine) sync(ctx context.Context, trigger string, routers []traefik.Rou
 			e.log.Error("sync failed", "trigger", trigger, "error", err)
 			return run, err
 		}
-		if names, share := p.Removals(); trigger != TriggerManual && e.cfg.MaxRemovePercent > 0 &&
-			len(names) >= minHeldRemovals && share > e.cfg.MaxRemovePercent {
-			return e.hold(run, p, names, share)
+		if names, total := p.removals(); trigger != TriggerManual && e.cfg.MaxRemovePercent > 0 &&
+			len(names) >= minHeldRemovals && len(names)*100 > e.cfg.MaxRemovePercent*total {
+			return e.hold(run, p, names, 100*float64(len(names))/float64(total))
 		}
 		if e.cfg.DryRun {
 			return e.dryRun(run, p)
 		}
-		var ingressErr error
 		run.Operations, ingressErr = Apply(ctx, e.cf, e.cfg, p, e.log)
 		if errors.Is(ingressErr, cloudflare.ErrIngressChanged) && attempt == 0 {
 			e.log.Info("the tunnel's routes changed during the sync; planning again")
@@ -468,35 +518,33 @@ func (e *Engine) sync(ctx context.Context, trigger string, routers []traefik.Rou
 	}
 	run.FinishedAt = e.now().UTC()
 	settleDNS(p.Hosts, run.Operations)
-	for _, h := range p.Hosts {
-		if h.Status == StatusPublished {
-			run.Published++
+	applied := ingressApplied(run.Operations)
+	knowCurrent := !errors.Is(ingressErr, cloudflare.ErrIngressChanged)
+	for _, op := range run.Operations {
+		if op.Kind == "ingress" && op.Result == "failed" && op.Action == "verify" {
+			knowCurrent = false
+			break
+		}
+	}
+	var ownershipErr error
+	if applied {
+		ownershipErr = e.remember(p.managed)
+		if err := ownershipErr; err != nil {
+			run.Operations = append(run.Operations, store.Operation{Kind: "state", Action: "save",
+				Target: "managed hostnames", Result: "failed", Error: "could not persist managed hostname ownership"})
+			run.Error = "Could not persist managed hostname ownership; will retry"
+			e.log.Error("could not save the managed hostnames", "error", err)
 		}
 	}
 	run.Result = result(run.Operations)
-	applied := ingressApplied(run.Operations)
-	if applied {
-		e.remember(p.Ingress, p.IngressKept)
+	if ownershipErr != nil {
+		run.Result = "partial"
 	}
 
 	st := e.store.Snapshot()
 	e.mu.Lock()
-	e.liveKnown, e.ingressFailed = true, !applied
-	e.live = hostnames(p.current)
-	if applied {
-		e.live = hostnames(p.Ingress)
-	}
-	e.ours = e.ours[:0]
-	for _, n := range slices.Sorted(maps.Keys(e.live)) {
-		if !slices.Contains(p.IngressKept, n) {
-			e.ours = append(e.ours, n)
-		}
-	}
-	e.held = map[string]bool{}
-	for _, n := range p.IngressHeld {
-		e.held[n] = true
-	}
-	e.status.Hosts = e.withRoutes(p.Hosts, st)
+	e.observe(p, st, knowCurrent, applied, !applied)
+	run.Published = publishedCount(e.status.Hosts)
 	e.status.Warnings = p.Warnings
 	e.status.LastSync = run.FinishedAt
 	if run.Result != "failed" && run.Result != "partial" {
@@ -521,16 +569,18 @@ func (e *Engine) sync(ctx context.Context, trigger string, routers []traefik.Rou
 // hold records a sync that the removal limit stopped. Nothing is changed.
 // The fingerprint is kept, so the same router list is not tried again until
 // it changes or the dashboard syncs.
-func (e *Engine) hold(run store.Run, p Plan, names []string, share int) (store.Run, error) {
+func (e *Engine) hold(run store.Run, p Plan, names []string, share float64) (store.Run, error) {
 	shown := names
 	if len(shown) > 5 {
 		shown = append(slices.Clone(shown[:5]), fmt.Sprintf("and %d more", len(names)-5))
 	}
-	msg := fmt.Sprintf("held back: this sync would remove %d hostnames (%d%% of the tunnel's), more than SYNC_MAX_REMOVE_PERCENT=%d allows: %s. Check the router source, then sync from the dashboard to apply it",
+	msg := fmt.Sprintf("held back: this sync would remove %d hostnames (%.2f%% of the tunnel's), more than SYNC_MAX_REMOVE_PERCENT=%d allows: %s. Check the router source, then sync from the dashboard to apply it",
 		len(names), share, e.cfg.MaxRemovePercent, strings.Join(shown, ", "))
 	run.Result, run.Error, run.FinishedAt = "held", msg, e.now().UTC()
 	e.mu.Lock()
 	e.fingerprint = p.desired
+	e.observe(p, e.store.Snapshot(), true, false, false)
+	run.Published = publishedCount(e.status.Hosts)
 	e.status.Warnings = append(slices.Clone(p.Warnings), msg)
 	e.mu.Unlock()
 	e.record(run)
@@ -545,19 +595,41 @@ func (e *Engine) dryRun(run store.Run, p Plan) (store.Run, error) {
 	if len(run.Operations) > 0 {
 		run.Result = "dry-run"
 	}
-	for _, h := range p.Hosts {
-		if h.Status == StatusPublished {
-			run.Published++
-		}
-	}
 	e.mu.Lock()
 	e.fingerprint = p.desired
+	e.observe(p, e.store.Snapshot(), true, false, false)
+	run.Published = publishedCount(e.status.Hosts)
 	e.status.Warnings = append(slices.Clone(p.Warnings), "DRY_RUN is on: syncs are planned and recorded, and Cloudflare is not changed")
 	e.mu.Unlock()
 	if run.Result != "unchanged" {
 		e.record(run)
 	}
 	return run, nil
+}
+
+// observe updates route status from provider state, not desired state unless
+// the ingress apply succeeded. It is called only with e.mu held.
+func (e *Engine) observe(p Plan, st store.State, known, applied, failed bool) {
+	e.liveKnown, e.ingressFailed = known, failed
+	e.live, e.ours = hostnames(p.current), p.priorManaged
+	if applied {
+		e.live, e.ours = hostnames(p.Ingress), p.managed
+	}
+	e.held = map[string]bool{}
+	for _, n := range p.IngressHeld {
+		e.held[n] = true
+	}
+	e.status.Hosts = e.withRoutes(p.Hosts, st)
+}
+
+func publishedCount(hosts []Host) int {
+	n := 0
+	for _, h := range hosts {
+		if h.Status == StatusPublished && h.Route == RouteLive {
+			n++
+		}
+	}
+	return n
 }
 
 // planned lists a plan's changes as operations that were not made.
@@ -580,7 +652,7 @@ func planned(p Plan) []store.Operation {
 func hostnames(rules []cloudflare.IngressRule) map[string]bool {
 	m := map[string]bool{}
 	for _, r := range rules {
-		if r.Hostname != "" {
+		if r.Hostname != "" && r.Path == "" {
 			m[config.NormalizeHost(r.Hostname)] = true
 		}
 	}
@@ -599,20 +671,19 @@ func ingressApplied(ops []store.Operation) bool {
 
 // remember saves the hostnames this service put on the tunnel, so a later
 // sync can tell them from routes added outside it.
-func (e *Engine) remember(ingress []cloudflare.IngressRule, kept []string) {
-	managed := []string{}
-	for _, r := range ingress {
-		if r.Hostname != "" && r.Path == "" && !slices.Contains(kept, r.Hostname) && !slices.Contains(managed, r.Hostname) {
-			managed = append(managed, r.Hostname)
+func (e *Engine) remember(managed []string) error {
+	if !slices.Equal(e.store.Snapshot().Managed, managed) {
+		if err := e.store.Update(func(s *store.State) error { s.Managed = managed; return nil }); err != nil {
+			e.mu.Lock()
+			e.managedPending = &managed
+			e.mu.Unlock()
+			return err
 		}
 	}
-	slices.Sort(managed)
-	if slices.Equal(e.store.Snapshot().Managed, managed) {
-		return
-	}
-	if err := e.store.Update(func(s *store.State) error { s.Managed = managed; return nil }); err != nil {
-		e.log.Error("could not save the managed hostnames", "error", err)
-	}
+	e.mu.Lock()
+	e.managedPending = nil
+	e.mu.Unlock()
+	return nil
 }
 
 // settleDNS moves each host's planned DNS state to what the sync did, so
@@ -693,6 +764,18 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 			op.Result = "success"
 		}
 		ops = append(ops, op)
+	} else if slices.ContainsFunc(p.DNS, func(c DNSChange) bool { return c.Action != "conflict" }) {
+		// DNS-only syncs must validate the same planning snapshot as a PUT.
+		// If it no longer matches, the caller replans before any write.
+		var latest []cloudflare.IngressRule
+		latest, ingressErr = cf.Ingress(ctx)
+		if ingressErr == nil && !cloudflare.SameIngress(p.current, latest) {
+			ingressErr = cloudflare.ErrIngressChanged
+		}
+		if ingressErr != nil {
+			ops = append(ops, store.Operation{Kind: "ingress", Action: "verify", Target: "tunnel ingress",
+				Result: "failed", Error: ingressErr.Error()})
+		}
 	}
 	proxied := true
 	var deletes []DNSChange
@@ -745,41 +828,6 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 		}
 	}
 	return ops, ingressErr
-}
-
-// replace removes the records that share c's name, then repoints the first
-// one at the tunnel. If a step fails, the removed records are put back, so a
-// failed replace leaves the name answering as before.
-func replace(ctx context.Context, cf Provider, c DNSChange, rec cloudflare.DNSRecord) error {
-	var removed []cloudflare.DNSRecord
-	undo := func(cause error) error {
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
-		defer cancel()
-		var errs []error
-		for _, r := range removed {
-			r.ID = ""
-			if _, err := cf.CreateDNS(uctx, c.ZoneID, r); err != nil {
-				errs = append(errs, fmt.Errorf("%s %s: %w", r.Type, r.Content, err))
-			}
-		}
-		if len(errs) > 0 {
-			return fmt.Errorf("%w; putting back the removed records also failed: %w", cause, errors.Join(errs...))
-		}
-		if len(removed) > 0 {
-			return fmt.Errorf("%w; the removed records were put back", cause)
-		}
-		return cause
-	}
-	for _, r := range c.Remove {
-		if err := cf.DeleteDNS(ctx, c.ZoneID, r.ID); err != nil {
-			return undo(err)
-		}
-		removed = append(removed, r)
-	}
-	if err := cf.UpdateDNS(ctx, c.ZoneID, c.RecordID, rec); err != nil {
-		return undo(err)
-	}
-	return nil
 }
 
 func ingressDetail(p Plan) string {

@@ -1,12 +1,18 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "../src/App";
 import type { Session, State } from "../src/api";
 import { host, state as fixture } from "./fixtures";
 
-type Call = { path: string; method: string; body?: unknown; csrf?: string };
+type Call = {
+  path: string;
+  method: string;
+  body?: unknown;
+  csrf?: string;
+  signal?: AbortSignal;
+};
 
 function setup({
   session = {
@@ -30,6 +36,7 @@ function setup({
       method: init.method ?? "GET",
       body: init.body ? JSON.parse(String(init.body)) : undefined,
       csrf: headers["X-CSRF-Token"],
+      ...(init.signal && { signal: init.signal }),
     };
     calls.push(call);
     const custom = await respond?.(call);
@@ -496,6 +503,12 @@ it("shows a hostname as live only once Cloudflare has its route", async () => {
     .setup()
     .click(screen.getByRole("button", { name: "Needs attention" }));
   expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Dashboard" }));
+  expect(
+    await screen.findByRole("img", { name: "1 of 4 hostnames published" }),
+  ).toBeDefined();
 });
 
 it("says when syncs only record what they would do", async () => {
@@ -512,4 +525,93 @@ it("says when syncs only record what they would do", async () => {
   expect(await screen.findByText("DRY_RUN")).toBeDefined();
   expect(screen.getByText("SYNC_MAX_REMOVE_PERCENT")).toBeDefined();
   expect(screen.getByText("Off")).toBeDefined();
+});
+
+it("aborts a pending preview and never shows its late answer over Services", async () => {
+  history.replaceState(null, "", "/#Activity");
+  let release: ((response: Response) => void) | undefined;
+  const { calls } = setup({
+    respond: (c) =>
+      c.path === "/plan"
+        ? new Promise<Response>((resolve) => {
+            release = resolve;
+          })
+        : undefined,
+  });
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Preview changes" }),
+  );
+  expect(screen.getByRole("button", { name: "Checking…" })).toBeDefined();
+  const pending = calls.find((c) => c.path === "/plan")?.signal;
+  expect(pending?.aborted).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Services" }));
+  expect(pending?.aborted).toBe(true);
+  await act(async () => {
+    release?.(Response.json({ ingressChanged: false, dns: [] }));
+  });
+  expect(
+    screen.getByRole("heading", { name: "Services", level: 1 }),
+  ).toBeDefined();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("does not send blank required fields to the API", async () => {
+  const { writes } = setup({
+    session: { authenticated: false, authMode: "password", version: "2" },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Sign in" }));
+  expect(
+    (screen.getByLabelText("Password") as HTMLInputElement).validity
+      .valueMissing,
+  ).toBe(true);
+  expect(writes()).toEqual([]);
+});
+
+it("does not send a blank hostname or target from the manual route form", async () => {
+  history.replaceState(null, "", "/#Services");
+  const { writes } = setup();
+  const user = userEvent.setup();
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Add hostname" }))[0]!,
+  );
+  const form = within(await screen.findByRole("dialog"));
+  const submit = form.getByRole("button", { name: "Add hostname" });
+  await user.click(submit);
+  expect(writes()).toEqual([]);
+  await user.type(form.getByLabelText("Hostname"), "example.com");
+  await user.click(submit);
+  expect(writes()).toEqual([]);
+  expect(
+    (form.getByLabelText("Service URL") as HTMLInputElement).validity
+      .valueMissing,
+  ).toBe(true);
+});
+
+it("keeps an in-memory theme when site storage is blocked", async () => {
+  const blocked = () => {
+    throw new DOMException("Blocked", "SecurityError");
+  };
+  const read = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(blocked);
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(blocked);
+  try {
+    setup();
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Switch to light mode" }),
+    );
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    await user.click(
+      screen.getByRole("button", { name: "Switch to dark mode" }),
+    );
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+  } finally {
+    read.mockRestore();
+    write.mockRestore();
+  }
 });

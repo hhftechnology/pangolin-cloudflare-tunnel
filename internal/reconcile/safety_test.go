@@ -155,7 +155,9 @@ func TestWildcardComesAfterSpecificRoutes(t *testing.T) {
 // Extending a published rule so that it can no longer be read keeps its
 // route and DNS record until the rule is fixed.
 func TestUnreadableRuleKeepsItsRoute(t *testing.T) {
-	e, src, cf, st := newEngine(t, testConfig())
+	cfg := testConfig()
+	cfg.ResyncInterval = 0
+	e, src, cf, st := newEngine(t, cfg)
 	publish(t, e, src, router("a", "Host(`a.example.com`)"), router("b", "Host(`b.example.com`)"))
 	cf.takeCalls()
 	src.set([]traefik.Router{router("a", "Host(`a.example.com`) && ("), router("b", "Host(`b.example.com`)")}, nil)
@@ -177,8 +179,8 @@ func TestUnreadableRuleKeepsItsRoute(t *testing.T) {
 	}
 	// Once the rule is fixed and the host gone, the route goes too.
 	src.set([]traefik.Router{router("b", "Host(`b.example.com`)")}, nil)
-	if _, err := e.SyncNow(context.Background(), TriggerManual); err != nil {
-		t.Fatal(err)
+	if !e.Poll(t.Context(), TriggerChange, false) {
+		t.Fatal("removing the unreadable router did not trigger ordinary polling")
 	}
 	if got := cf.hostnames(); !slices.Equal(got, []string{"b.example.com"}) {
 		t.Fatalf("ingress %v", got)

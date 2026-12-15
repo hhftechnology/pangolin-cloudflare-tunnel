@@ -75,28 +75,31 @@ func TestFailedUpdateChangesNothing(t *testing.T) {
 	}
 }
 
-func TestCorruptFileIsMovedAside(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(dir, FileName), []byte("{not json"), 0o600)
-	s, notes, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "moved") || s.Snapshot().Paused {
-		t.Fatalf("notes %v", notes)
-	}
-	matches, _ := filepath.Glob(filepath.Join(dir, FileName+".invalid-*"))
-	if len(matches) != 1 {
-		t.Fatalf("aside file missing: %v", matches)
-	}
-}
-
-func TestFutureVersionIsMovedAside(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(dir, FileName), []byte(`{"version":9}`), 0o600)
-	_, notes, err := Open(dir)
-	if err != nil || len(notes) != 1 {
-		t.Fatalf("%v %v", notes, err)
+func TestInvalidStateFailsClosedAndStaysInPlace(t *testing.T) {
+	for _, tt := range []struct {
+		name, data, want string
+	}{
+		{"corrupt JSON", "{not json", "invalid JSON"},
+		{"future version", `{"version":9,"paused":true}`, "unsupported version"},
+		{"missing version", `{"paused":true}`, "unsupported version"},
+		{"null", "null", "unsupported version"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, FileName)
+			if err := os.WriteFile(path, []byte(tt.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				s, _, err := Open(dir)
+				if s != nil || err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("open should fail closed: %v", err)
+				}
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != tt.data {
+				t.Fatalf("original state altered: %q, %v", got, err)
+			}
+		})
 	}
 }
 

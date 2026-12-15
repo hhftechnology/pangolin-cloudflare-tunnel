@@ -69,7 +69,7 @@ type envelope struct {
 	Status  int             `json:"status"`
 }
 
-func (a *api) call(method, path string, body any) (int, envelope) {
+func (a *api) call(ctx context.Context, method, path string, body any) (int, envelope) {
 	a.t.Helper()
 	var rd io.Reader
 	if body != nil {
@@ -79,7 +79,7 @@ func (a *api) call(method, path string, body any) (int, envelope) {
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, pangolinAPI+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, pangolinAPI+path, rd)
 	if err != nil {
 		a.t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func (a *api) call(method, path string, body any) (int, envelope) {
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		a.t.Fatalf("%s %s: %v", method, path, err)
+		return 0, envelope{Message: err.Error()}
 	}
 	defer resp.Body.Close()
 	var cookies []string
@@ -123,8 +123,8 @@ func (a *api) call(method, path string, body any) (int, envelope) {
 // into out when out is not nil.
 func (a *api) must(method, path string, body, out any) {
 	a.t.Helper()
-	code, env := a.call(method, path, body)
-	if code >= 300 {
+	code, env := a.call(a.t.Context(), method, path, body)
+	if code < 200 || code >= 300 {
 		a.t.Fatalf("%s %s: %d %s", method, path, code, env.Message)
 	}
 	if out != nil {
@@ -134,18 +134,22 @@ func (a *api) must(method, path string, body, out any) {
 	}
 }
 
-func eventually(t *testing.T, what string, timeout time.Duration, check func() error) {
+func eventually(t *testing.T, what string, timeout time.Duration, check func(context.Context) error) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 	for {
-		err := check()
-		if err == nil {
+		err := check(ctx)
+		if err == nil && ctx.Err() == nil {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: %v", what, err)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s: %v (last check: %v)", what, ctx.Err(), err)
+		case <-ticker.C:
 		}
-		time.Sleep(time.Second)
 	}
 }
 
@@ -166,9 +170,13 @@ type cfState struct {
 	} `json:"records"`
 }
 
-func cloudflare(base string) (cfState, error) {
+func cloudflare(ctx context.Context, base string) (cfState, error) {
 	var st cfState
-	resp, err := httpClient.Get(base + "/_fake/state")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/_fake/state", nil)
+	if err != nil {
+		return st, err
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return st, err
 	}
@@ -239,18 +247,18 @@ type seeded struct {
 // resources: an HTTP one, a wildcard one and a raw TCP one.
 func seed(t *testing.T) seeded {
 	a := &api{t: t}
-	eventually(t, "Pangolin's API never came up", 3*time.Minute, func() error {
-		code, env := a.call(http.MethodGet, "/auth/initial-setup-complete", nil)
+	eventually(t, "Pangolin's API never came up", 3*time.Minute, func(ctx context.Context) error {
+		code, env := a.call(ctx, http.MethodGet, "/auth/initial-setup-complete", nil)
 		if code != http.StatusOK {
 			return fmt.Errorf("%d %s", code, env.Message)
 		}
 		return nil
 	})
 
-	code, env := a.call(http.MethodPut, "/auth/set-server-admin", map[string]string{
+	code, env := a.call(t.Context(), http.MethodPut, "/auth/set-server-admin", map[string]string{
 		"email": adminEmail, "password": adminPassword, "setupToken": setupToken,
 	})
-	if code >= 300 && !strings.Contains(env.Message, "already exists") {
+	if code < 200 || code >= 300 && !strings.Contains(env.Message, "already exists") {
 		t.Fatalf("creating the admin: %d %s", code, env.Message)
 	}
 	a.must(http.MethodPost, "/auth/login", map[string]string{"email": adminEmail, "password": adminPassword}, nil)
@@ -263,10 +271,10 @@ func seed(t *testing.T) seeded {
 		UtilitySubnet string `json:"utilitySubnet"`
 	}
 	a.must(http.MethodGet, "/pick-org-defaults", nil, &defaults)
-	code, env = a.call(http.MethodPut, "/org", map[string]string{
+	code, env = a.call(t.Context(), http.MethodPut, "/org", map[string]string{
 		"orgId": "pct-test", "name": "Tunnel test", "subnet": defaults.Subnet, "utilitySubnet": defaults.UtilitySubnet,
 	})
-	if code >= 300 {
+	if code < 200 || code >= 300 {
 		t.Fatalf("creating the organization: %d %s (start from a fresh stack: docker compose down -v)", code, env.Message)
 	}
 
@@ -294,11 +302,11 @@ func seed(t *testing.T) seeded {
 
 	out := seeded{grafana: fmt.Sprintf("%d-Grafana-router", grafana.ResourceID)}
 	var apps resource
-	code, env = a.call(http.MethodPut, "/org/pct-test/resource", map[string]any{
+	code, env = a.call(t.Context(), http.MethodPut, "/org/pct-test/resource", map[string]any{
 		"name": "Apps", "subdomain": "*.apps", "domainId": "domain1", "mode": "http", "matchBaseDomain": true,
 	})
 	switch {
-	case code < 300:
+	case code >= 200 && code < 300:
 		if err := json.Unmarshal(env.Data, &apps); err != nil {
 			t.Fatal(err)
 		}
@@ -333,7 +341,7 @@ func TestPangolin1283(t *testing.T) {
 
 	t.Run("Traefik reports Pangolin's routers", func(t *testing.T) {
 		var routers []traefik.Router
-		eventually(t, "Traefik never listed the resources", 2*time.Minute, func() error {
+		eventually(t, "Traefik never listed the resources", 2*time.Minute, func(ctx context.Context) error {
 			var err error
 			routers, err = traefik.NewClient(traefikAPI).Routers(ctx)
 			if err != nil {
@@ -408,9 +416,9 @@ func TestPangolin1283(t *testing.T) {
 
 	check := func(t *testing.T, base string, dashboard bool) {
 		var st cfState
-		eventually(t, "the service never published the resources", 2*time.Minute, func() error {
+		eventually(t, "the service never published the resources", 2*time.Minute, func(ctx context.Context) error {
 			var err error
-			if st, err = cloudflare(base); err != nil {
+			if st, err = cloudflare(ctx, base); err != nil {
 				return err
 			}
 			for _, h := range []string{"grafana.example.com"} {

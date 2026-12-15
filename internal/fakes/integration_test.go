@@ -24,9 +24,22 @@ const (
 
 func setup(t *testing.T, overwrite bool) (*reconcile.Engine, *fakes.Cloudflare, *fakes.Traefik) {
 	t.Helper()
+	return setupWithResponses(t, overwrite, nil, nil)
+}
+
+func setupWithResponses(t *testing.T, overwrite bool, cfOverride, trOverride func(http.ResponseWriter, *http.Request) bool) (*reconcile.Engine, *fakes.Cloudflare, *fakes.Traefik) {
+	t.Helper()
 	cf := fakes.NewCloudflare(token, account, tunnel, "zone-com", "zone-org")
 	tr := fakes.NewTraefik(fakes.DemoRouters()...)
-	cfSrv, trSrv := httptest.NewServer(cf), httptest.NewServer(tr)
+	applyOverride := func(backend http.Handler, override func(http.ResponseWriter, *http.Request) bool) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if override == nil || !override(w, r) {
+				backend.ServeHTTP(w, r)
+			}
+		})
+	}
+	cfSrv := httptest.NewServer(applyOverride(cf, cfOverride))
+	trSrv := httptest.NewServer(applyOverride(tr, trOverride))
 	t.Cleanup(cfSrv.Close)
 	t.Cleanup(trSrv.Close)
 	cfg, err := config.LoadFrom(config.Source{

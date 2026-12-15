@@ -219,6 +219,7 @@ export function client(csrf?: string, onExpire?: () => void) {
         0,
       );
     }
+    signal?.throwIfAborted();
     if (response.status === 401 && csrf) onExpire?.();
     if (!response.ok) {
       const message = await response.json().catch(() => null);
@@ -240,7 +241,8 @@ export function client(csrf?: string, onExpire?: () => void) {
     logout: () => request<void>("POST", "/logout"),
     state: (signal?: AbortSignal) =>
       request<State>("GET", "/state", undefined, signal),
-    plan: () => request<Plan>("GET", "/plan"),
+    plan: (signal?: AbortSignal) =>
+      request<Plan>("GET", "/plan", undefined, signal),
     sync: () => request<Run>("POST", "/sync", {}),
     pause: (paused: boolean) =>
       request<{ paused: boolean }>("PUT", "/pause", { paused }),

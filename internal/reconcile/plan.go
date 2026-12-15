@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -93,6 +94,7 @@ type DNSChange struct {
 	// one being repointed. They are removed first, because a CNAME cannot
 	// share its name, and put back if the repoint fails.
 	Remove []cloudflare.DNSRecord `json:"remove,omitempty"`
+	base   cloudflare.DNSRecord   // original value behind RecordID, for verified replacement
 }
 
 // Plan is the difference between the desired and the current state.
@@ -117,6 +119,10 @@ type Plan struct {
 	desired string
 	// current is the tunnel's ingress list the plan was made from.
 	current []cloudflare.IngressRule
+	// managed identifies the whole-host rules owned by the service after this plan.
+	managed []string
+	// priorManaged is the observed set before the plan is applied.
+	priorManaged []string
 }
 
 // Changes counts the changes the plan would make.
@@ -165,6 +171,10 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 	// them run Pangolin's auth check.
 	type coverage struct{ serving, protected int }
 	cover := map[string]*coverage{}
+	routerByName := make(map[string]traefik.Router, len(routers))
+	for _, r := range routers {
+		routerByName[r.Name] = r
+	}
 	for _, router := range routers {
 		parsed, err := traefik.ParseRule(router.Rule)
 		if err != nil || (len(parsed.Hosts) == 0 && parsed.Pattern) {
@@ -172,6 +182,7 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 		}
 		status, reason := routerStatus(cfg, router)
 		protected := hasSSO(router.Middlewares)
+		redirect := redirectTwin(cfg, router, routerByName)
 		for _, name := range parsed.Hosts {
 			h, isNew := byName[name], false
 			if h == nil {
@@ -195,7 +206,7 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 				offStatus[name] = true
 			} else {
 				h.Routers = append(h.Routers, router.Name)
-				if status == StatusPublished {
+				if status == StatusPublished && !redirect {
 					c := cover[name]
 					if c == nil {
 						c = &coverage{}
@@ -273,6 +284,32 @@ func Desired(cfg *config.Config, source string, routers []traefik.Router, st sto
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// redirectTwin recognizes the Pangolin HTTP-to-HTTPS redirect only when
+// its corresponding HTTPS router is eligible to serve the identical rule.
+// Other HTTP routers still count as traffic paths in the protection badge.
+func redirectTwin(cfg *config.Config, r traefik.Router, routers map[string]traefik.Router) bool {
+	if r.TLS != nil || !slices.Equal(r.EntryPoints, []string{"web"}) || len(r.Middlewares) != 1 {
+		return false
+	}
+	name, provider, qualified := strings.Cut(r.Name, "@")
+	mw, mwProvider, mwQualified := strings.Cut(r.Middlewares[0], "@")
+	if mw != "redirect-to-https" || (mwQualified && mwProvider != provider) ||
+		!strings.HasSuffix(name, "-router-redirect") {
+		return false
+	}
+	peerName := strings.TrimSuffix(name, "-redirect")
+	if qualified {
+		peerName += "@" + provider
+	}
+	peer, ok := routers[peerName]
+	if !ok || peer.TLS == nil || peer.Rule != r.Rule || peer.Service != r.Service ||
+		!slices.Contains(peer.EntryPoints, "websecure") {
+		return false
+	}
+	status, _ := routerStatus(cfg, peer)
+	return status == StatusPublished
+}
 
 // hasSSO reports whether Pangolin's authentication middleware protects a router.
 func hasSSO(middlewares []string) bool {
@@ -370,10 +407,8 @@ type DNSReader interface {
 // service.
 func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Host, kept []string) ([]DNSChange, []string, []string) {
 	target := cfg.TunnelTarget()
+	keptNames := managedHostSet(kept)
 	wanted := map[string]bool{}
-	for _, name := range kept {
-		wanted[name] = true
-	}
 	for _, h := range hosts {
 		if h.Status == StatusPublished {
 			wanted[h.Hostname] = true
@@ -427,7 +462,7 @@ func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Hos
 		}
 		for _, r := range records {
 			name := config.NormalizeHost(r.Name)
-			if r.Type == "CNAME" && strings.EqualFold(r.Content, target) && !wanted[name] {
+			if r.Type == "CNAME" && strings.EqualFold(r.Content, target) && !wanted[name] && !keptCovers(keptNames, name) {
 				changes = append(changes, DNSChange{
 					Action: "delete", ZoneID: zone.ID, Zone: zone.Domain, Name: name, RecordID: r.ID,
 					Type: r.Type, From: r.Content, Reason: "no longer published",
@@ -436,6 +471,34 @@ func PlanDNS(ctx context.Context, cfg *config.Config, dns DNSReader, hosts []Hos
 		}
 	}
 	return changes, warnings, unreadable
+}
+
+// A manual wildcard can use explicit CNAMEs as well as a wildcard CNAME.
+// An empty kept hostname marks an independently managed rule for any
+// hostname. In either case, we cannot prove the covered records are stale.
+func keptCovers(kept map[string]bool, name string) bool {
+	if kept[""] || kept[name] {
+		return true
+	}
+	for tail := name; ; {
+		_, suffix, ok := strings.Cut(tail, ".")
+		if !ok {
+			return false
+		}
+		if kept["*."+suffix] {
+			return true
+		}
+		tail = suffix
+	}
+}
+
+func customCatchAll(current []cloudflare.IngressRule) bool {
+	for _, r := range current {
+		if r.Hostname == "" && r.Service != "http_status:404" {
+			return true
+		}
+	}
+	return false
 }
 
 func planHost(cfg *config.Config, zone config.Zone, host, target string, existing []cloudflare.DNSRecord) []DNSChange {
@@ -464,12 +527,21 @@ func planHost(cfg *config.Config, zone config.Zone, host, target string, existin
 		c.Reason = "an existing record does not point at this tunnel; set DNS_OVERWRITE=true to replace it"
 		return []DNSChange{c}
 	}
-	// Overwrite several records, such as an A and AAAA pair: one replace
+	if len(existing) != 2 ||
+		!((existing[0].Type == "A" && existing[1].Type == "AAAA") ||
+			(existing[0].Type == "AAAA" && existing[1].Type == "A")) {
+		c := base
+		c.Action, c.From = "conflict", describe(existing)
+		c.Reason = "multiple records cannot be replaced automatically except a single A and AAAA pair"
+		return []DNSChange{c}
+	}
+	// Overwrite an A and AAAA pair: one replace
 	// removes the others and repoints the first, and undoes the removals if
 	// the repoint fails.
 	c := base
 	c.Action, c.RecordID, c.From = "replace", existing[0].ID, describe(existing)
 	c.Remove = slices.Clone(existing[1:])
+	c.base = existing[0]
 	c.Reason = "replace existing records with the tunnel record"
 	return []DNSChange{c}
 }
@@ -482,37 +554,94 @@ func describe(records []cloudflare.DNSRecord) string {
 	return strings.Join(parts, ", ")
 }
 
-// OtherRules returns the routes in current that this service did not add,
-// such as ones made by hand in Cloudflare, in their order. A sync keeps them,
-// every field included. This service only ever adds a whole hostname, so a
-// route with a path is never its own. A hostname route is this service's
-// when the hostname is published now, was put on the tunnel by an earlier
-// sync (managed), has a dashboard rule, or when it points at Traefik, which
-// covers routes made by version 1.x. The final catch-all is left to Arrange.
-func OtherRules(cfg *config.Config, current []cloudflare.IngressRule, hosts []Host, managed []string, rules []store.Rule) []cloudflare.IngressRule {
-	ours := map[string]bool{}
-	for _, h := range hosts {
-		if h.Status == StatusPublished {
-			ours[h.Hostname] = true
+// ownedWholeHost reports prior ownership using only persisted hostnames
+// or the legacy Traefik service. A discovered hostname or new dashboard rule
+// expresses intent but does not prove ownership of an existing route.
+func ownedWholeHost(cfg *config.Config, r cloudflare.IngressRule, managed map[string]bool) bool {
+	name := config.NormalizeHost(r.Hostname)
+	return name != "" && r.Path == "" &&
+		(managed[name] || sameService(r.Service) == sameService(cfg.TraefikServiceEndpoint))
+}
+
+func managedHostSet(managed []string) map[string]bool {
+	names := make(map[string]bool, len(managed))
+	for _, name := range managed {
+		names[config.NormalizeHost(name)] = true
+	}
+	return names
+}
+
+func existingManaged(cfg *config.Config, current []cloudflare.IngressRule, managed []string) []string {
+	mine := managedHostSet(managed)
+	var names []string
+	for _, r := range current {
+		if ownedWholeHost(cfg, r, mine) {
+			names = append(names, config.NormalizeHost(r.Hostname))
 		}
 	}
-	for _, name := range managed {
-		ours[config.NormalizeHost(name)] = true
-	}
-	for _, r := range rules {
-		ours[config.NormalizeHost(r.Hostname)] = true
-	}
-	traefikService := sameService(cfg.TraefikServiceEndpoint)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// OtherRules returns the routes this service does not own in their current
+// order. A path rule is always separate from the managed whole hostname.
+func OtherRules(cfg *config.Config, current []cloudflare.IngressRule, managed []string) []cloudflare.IngressRule {
+	mine := managedHostSet(managed)
 	var out []cloudflare.IngressRule
 	for _, r := range current {
-		name := config.NormalizeHost(r.Hostname)
-		if r.Path == "" && (name == "" || ours[name] || sameService(r.Service) == traefikService) {
+		if (r.Path == "" && r.Hostname == "") || ownedWholeHost(cfg, r, mine) {
 			continue
 		}
-		r.Hostname = name
+		r.Hostname = config.NormalizeHost(r.Hostname)
 		out = append(out, r)
 	}
 	return out
+}
+
+// mergeManagedIngress preserves independently configured Cloudflare settings
+// while applying only the settings this service models. Stop planning when
+// a wanted hostname already belongs to an unrelated whole-host rule.
+func mergeManagedIngress(cfg *config.Config, desired, current []cloudflare.IngressRule, managed []string) ([]cloudflare.IngressRule, error) {
+	mine := managedHostSet(managed)
+	byHost := make(map[string]cloudflare.IngressRule, len(current))
+	for _, r := range current {
+		name := config.NormalizeHost(r.Hostname)
+		if r.Path != "" || name == "" {
+			continue
+		}
+		// Keep a non-owned rule in the index even if another rule for that
+		// hostname is owned. The collision must not silently take precedence.
+		if prior, ok := byHost[name]; !ok || ownedWholeHost(cfg, prior, mine) {
+			byHost[name] = r
+		}
+	}
+	out := slices.Clone(desired)
+	for i, wanted := range desired {
+		existing, ok := byHost[wanted.Hostname]
+		if !ok {
+			continue
+		}
+		if !ownedWholeHost(cfg, existing, mine) {
+			return nil, fmt.Errorf("hostname %s already has a whole-host tunnel route managed outside this service", wanted.Hostname)
+		}
+		existing.Hostname, existing.Service = wanted.Hostname, wanted.Service
+		var origin cloudflare.OriginRequest
+		if existing.OriginRequest != nil {
+			origin = *existing.OriginRequest
+		}
+		var owned cloudflare.OriginRequest
+		if wanted.OriginRequest != nil {
+			owned = *wanted.OriginRequest
+		}
+		origin.HTTPHostHeader, origin.OriginServerName = owned.HTTPHostHeader, owned.OriginServerName
+		origin.NoTLSVerify, origin.HTTP2Origin, origin.MatchSNIToHost = owned.NoTLSVerify, owned.HTTP2Origin, owned.MatchSNIToHost
+		existing.OriginRequest = nil
+		if !origin.IsZero() {
+			existing.OriginRequest = &origin
+		}
+		out[i] = existing
+	}
+	return out, nil
 }
 
 // HeldRules returns the hostname routes in current that this service put

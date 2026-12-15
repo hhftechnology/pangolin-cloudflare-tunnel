@@ -6,9 +6,7 @@ import "@fontsource-variable/geist-mono";
 import "../yads/styles/theme.css";
 import "./layout.css";
 import { App } from "./App";
+import { readTheme } from "./theme";
 
-document.documentElement.classList.toggle(
-  "dark",
-  localStorage.getItem("theme") !== "light",
-);
+document.documentElement.classList.toggle("dark", readTheme() === "dark");
 createRoot(document.getElementById("root")!).render(<App />);

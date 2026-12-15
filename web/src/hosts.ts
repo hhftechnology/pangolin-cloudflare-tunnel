@@ -21,10 +21,16 @@ export const statusLabel: Record<HostStatus, [string, Tone]> = {
  * once Cloudflare has its route, so a paused or failed sync never reads as
  * done.
  */
+export function isPublished(h: Host) {
+  return h.status === "published" && h.route === "live";
+}
+
 export function hostStatus(h: Host): [string, Tone] {
-  if (h.status === "published") {
+  if (h.route === "removing") return statusLabel.removing;
+  if (h.status === "published" && !isPublished(h)) {
     if (h.route === "pending") return ["Waiting to publish", "wait"];
     if (h.route === "failed") return ["Not applied", "bad"];
+    return ["Publication unverified", "wait"];
   }
   return statusLabel[h.status] ?? [h.status, "off"];
 }
@@ -79,9 +85,9 @@ export function filterHosts(hosts: Host[], filter: Filter, search: string) {
       return false;
     switch (filter) {
       case "published":
-        return h.status === "published";
+        return isPublished(h);
       case "off":
-        return h.status !== "published";
+        return !isPublished(h);
       case "attention":
         return needsAttention(h);
       default:
@@ -90,19 +96,13 @@ export function filterHosts(hosts: Host[], filter: Filter, search: string) {
   });
 }
 
-/** Totals for the dashboard. healthy, attention and idle never overlap and add up to total. */
+/** Route and attention counts are independent: a published route may have a DNS issue. */
 export function counts(hosts: Host[]) {
-  const published = hosts.filter((h) => h.status === "published").length;
-  const attention = hosts.filter(needsAttention).length;
-  const healthy = hosts.filter(
-    (h) =>
-      h.status === "published" && h.route !== "pending" && !needsAttention(h),
-  ).length;
+  const published = hosts.filter(isPublished).length;
   return {
     total: hosts.length,
     published,
-    attention,
-    healthy,
-    idle: hosts.length - healthy - attention,
+    unpublished: hosts.length - published,
+    attention: hosts.filter(needsAttention).length,
   };
 }

@@ -260,7 +260,7 @@ func TestSetIngressKeepsUnnamedRuleFields(t *testing.T) {
 	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			_, _ = w.Write([]byte(`{"success":true,"result":{"config":{"ingress":` + current + `}}}`))
+			_, _ = w.Write([]byte(`{"success":true,"result":{"tunnel_id":"tun","version":1,"config":{"ingress":` + current + `}}}`))
 		case http.MethodPut:
 			_ = json.NewDecoder(r.Body).Decode(&put)
 			ok(w, map[string]any{}, nil)
@@ -298,7 +298,7 @@ func TestSetIngressRefusesAChangedList(t *testing.T) {
 		if r.Method == http.MethodPut {
 			puts++
 		}
-		_, _ = w.Write([]byte(`{"success":true,"result":{"config":{"ingress":[
+		_, _ = w.Write([]byte(`{"success":true,"result":{"tunnel_id":"tun","version":1,"config":{"ingress":[
 			{"hostname":"added.example.com","service":"http://10.0.0.4"},{"service":"http_status:404"}]}}}`))
 	})
 	base := []IngressRule{{Service: "http_status:404"}}
@@ -319,7 +319,7 @@ func TestSetIngressNeedsCatchAll(t *testing.T) {
 
 func TestEmptyRemoteConfiguration(t *testing.T) {
 	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"success":true,"result":{"tunnel_id":"tun","config":null}}`))
+		_, _ = w.Write([]byte(`{"success":true,"result":{"tunnel_id":"tun","version":0,"config":null}}`))
 	})
 	rules, err := c.Ingress(context.Background())
 	if err != nil || len(rules) != 0 {
@@ -394,4 +394,30 @@ func FuzzDecodeEnvelope(f *testing.F) {
 			t.Fatalf("error echoes the body: %v", err)
 		}
 	})
+}
+
+func TestSetIngressRechecksConfigurationEnvelope(t *testing.T) {
+	for _, tc := range []struct{ name, result string }{
+		{"empty", `{}`},
+		{"missing revision", `{"tunnel_id":"tun","config":{}}`},
+		{"negative revision", `{"tunnel_id":"tun","version":-1,"config":{}}`},
+		{"missing config on new tunnel", `{"tunnel_id":"tun","version":0}`},
+		{"null existing config", `{"tunnel_id":"tun","version":1,"config":null}`},
+		{"wrong tunnel", `{"tunnel_id":"not-tun","version":0,"config":null}`},
+		{"null ingress", `{"tunnel_id":"tun","version":1,"config":{"ingress":null}}`},
+		{"non-object config", `{"tunnel_id":"tun","version":1,"config":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					writes.Add(1)
+				}
+				_, _ = fmt.Fprintf(w, `{"success":true,"result":%s}`, tc.result)
+			})
+			if err := c.SetIngress(t.Context(), nil, []IngressRule{{Service: "http_status:404"}}); !errors.Is(err, ErrInvalidResponse) || writes.Load() != 0 {
+				t.Fatalf("want invalid response and no writes, got %v with %d writes", err, writes.Load())
+			}
+		})
+	}
 }

@@ -3,7 +3,7 @@
 #
 #   cp test/live/.env.example test/live/.env   # fill it in, then chmod 600
 #   test/live/run.sh            # run the test; it cleans up after itself
-#   test/live/run.sh cleanup    # remove what an interrupted run left behind
+#   test/live/run.sh cleanup    # remove only the exact run recorded in work/report.json
 #
 # Needs Go 1.27 and Docker with the compose plugin. The token stays in
 # test/live/.env (ignored by git), or in the environment, and in
@@ -55,11 +55,11 @@ docker compose version >/dev/null
 mkdir -p work && chmod 700 work
 case "${1:-run}" in
   run)
-    go test -tags live -count=1 -v -timeout 30m -run '^TestLiveCloudflare$' .
+    PCT_LIVE_MODE=run go test -tags live -count=1 -v -timeout 30m -run '^TestLiveCloudflare$' .
     echo "What was created and removed: $(pwd)/work/report.json"
     ;;
   cleanup)
-    go test -tags live -count=1 -v -timeout 5m -run '^TestCleanupLeftovers$' .
+    PCT_LIVE_MODE=cleanup go test -tags live -count=1 -v -timeout 12m -run '^TestCleanupLeftovers$' .
     ;;
   *)
     echo "usage: $0 [run|cleanup]" >&2

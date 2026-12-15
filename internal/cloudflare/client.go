@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -370,7 +371,9 @@ func withExtra(fields any, extra map[string]json.RawMessage) ([]byte, error) {
 var ErrIngressChanged = errors.New("the tunnel's routes changed in Cloudflare during the sync, so nothing was written; the next sync tries again")
 
 type configResult struct {
-	Config map[string]json.RawMessage `json:"config"`
+	TunnelID string          `json:"tunnel_id"`
+	Version  *int64          `json:"version"`
+	Config   json.RawMessage `json:"config"`
 }
 
 // Ingress returns the tunnel's current ingress rules.
@@ -388,16 +391,34 @@ func (c *Client) configuration(ctx context.Context) (map[string]json.RawMessage,
 	if _, err := c.do(ctx, http.MethodGet, path+"/configurations", nil, &res); err != nil {
 		return nil, nil, err
 	}
-	if res.Config == nil {
-		res.Config = map[string]json.RawMessage{}
+	if !strings.EqualFold(res.TunnelID, c.tunnel) || res.Version == nil || *res.Version < 0 || len(res.Config) == 0 {
+		return nil, nil, ErrInvalidResponse
 	}
-	var rules []IngressRule
-	if raw, ok := res.Config["ingress"]; ok && !bytes.Equal(raw, []byte("null")) {
-		if err := json.Unmarshal(raw, &rules); err != nil {
+	// Cloudflare explicitly reports version 0 and a null config on a new
+	// tunnel. A missing config, or null from an existing revision, is not an
+	// authoritative empty configuration and must never unlock a write.
+	if bytes.Equal(res.Config, []byte("null")) {
+		if *res.Version != 0 {
 			return nil, nil, ErrInvalidResponse
 		}
+		return map[string]json.RawMessage{}, nil, nil
 	}
-	return res.Config, rules, nil
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal(res.Config, &cfg); err != nil || cfg == nil {
+		return nil, nil, ErrInvalidResponse
+	}
+	var rules []IngressRule
+	if raw, ok := cfg["ingress"]; ok {
+		if err := json.Unmarshal(raw, &rules); err != nil || rules == nil {
+			return nil, nil, ErrInvalidResponse
+		}
+		for _, rule := range rules {
+			if strings.TrimSpace(rule.Service) == "" {
+				return nil, nil, ErrInvalidResponse
+			}
+		}
+	}
+	return cfg, rules, nil
 }
 
 // SetIngress replaces the ingress rules and keeps every other setting of the
@@ -439,13 +460,15 @@ func SameIngress(a, b []IngressRule) bool {
 
 // DNSRecord is a DNS record in a zone.
 type DNSRecord struct {
-	ID      string `json:"id,omitempty"`
-	Type    string `json:"type"`
-	Name    string `json:"name"`
-	Content string `json:"content"`
-	Proxied *bool  `json:"proxied,omitempty"`
-	TTL     int    `json:"ttl,omitempty"`
-	Comment string `json:"comment,omitempty"`
+	ID       string          `json:"id,omitempty"`
+	Type     string          `json:"type"`
+	Name     string          `json:"name"`
+	Content  string          `json:"content"`
+	Proxied  *bool           `json:"proxied,omitempty"`
+	TTL      int             `json:"ttl,omitempty"`
+	Comment  string          `json:"comment,omitempty"`
+	Tags     []string        `json:"tags,omitempty"`
+	Settings json.RawMessage `json:"settings,omitempty"`
 }
 
 const maxDNSPages = 500

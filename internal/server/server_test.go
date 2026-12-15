@@ -84,8 +84,11 @@ func newHarness(t *testing.T, cfg *config.Config, ui fstest.MapFS) *harness {
 	}
 	h.srv = httptest.NewServer(New(opt))
 	t.Cleanup(h.srv.Close)
-	jar, _ := cookiejar.New(nil)
-	h.client = &http.Client{Jar: jar}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.client = &http.Client{Jar: jar, Timeout: 5 * time.Second}
 	return h
 }
 
@@ -100,10 +103,16 @@ func (h *harness) do(method, path string, body any, hdr map[string]string) (*htt
 	h.t.Helper()
 	var r io.Reader
 	if body != nil {
-		b, _ := json.Marshal(body)
+		b, err := json.Marshal(body)
+		if err != nil {
+			h.t.Fatal(err)
+		}
 		r = strings.NewReader(string(b))
 	}
-	req, _ := http.NewRequest(method, h.srv.URL+path, r)
+	req, err := http.NewRequestWithContext(h.t.Context(), method, h.srv.URL+path, r)
+	if err != nil {
+		h.t.Fatal(err)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -118,9 +127,16 @@ func (h *harness) do(method, path string, body any, hdr map[string]string) (*htt
 		h.t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		h.t.Fatal(err)
+	}
 	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
+	if strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			h.t.Fatal(err)
+		}
+	}
 	return resp, out
 }
 
@@ -407,12 +423,15 @@ func TestStatic(t *testing.T) {
 	}
 	h := newHarness(t, testConfig("password", password), ui)
 	get := func(p string) (*http.Response, string) {
-		resp, err := http.Get(h.srv.URL + p)
+		resp, err := h.client.Get(h.srv.URL + p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return resp, string(b)
 	}
 	if resp, body := get("/"); resp.StatusCode != 200 || body != "<html>app</html>" || resp.Header.Get("Cache-Control") != "no-cache" {
@@ -435,7 +454,7 @@ func TestStatic(t *testing.T) {
 	}
 
 	h2 := newHarness(t, testConfig("none", ""), fstest.MapFS{})
-	resp, err := http.Get(h2.srv.URL + "/")
+	resp, err := h2.client.Get(h2.srv.URL + "/")
 	if err != nil {
 		t.Fatal(err)
 	}

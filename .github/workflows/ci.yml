@@ -48,7 +48,7 @@ jobs:
           go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
           go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags pangolin ./test/pangolin
           go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags live ./test/live
-          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Fuzz
         run: |
           go test -run='^$' -fuzz='^FuzzParseRule$' -fuzztime=30s ./internal/traefik
@@ -91,15 +91,31 @@ jobs:
         run: |
           pnpm exec playwright install --with-deps chromium
           PCT_VIDEO=1 PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/e2e" pnpm run e2e
+          PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/e2e-pause-isolated" pnpm exec playwright test --grep 'pauses syncing, previews the pending change'
       - name: Recorded walkthrough on the fake APIs
         working-directory: web
         env:
-          WALKTHROUGH_DWELL_MS: '4000'
           PCT_OUTPUT_DIR: ${{ runner.temp }}/evidence/walkthrough-fakes
         run: pnpm run walkthrough
       - name: README screenshots
         working-directory: web
         run: pnpm run screenshots
+      - name: Build paced walkthrough videos from step stills
+        working-directory: web
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          for label in fakes; do
+            result="$RUNNER_TEMP/evidence/walkthrough-$label"
+            mapfile -d '' first_steps < <(find "$result" -type f -name '01-*.png' -print0)
+            if (( ${#first_steps[@]} != 1 )); then
+              echo "Expected one walkthrough result for $label." >&2
+              exit 1
+            fi
+            bash scripts/pace-walkthrough.sh "$(dirname "${first_steps[0]}")" "$result/paced.mp4"
+          done
       - name: Evidence length
         if: always()
         run: ./scripts/evidence-length.sh "$RUNNER_TEMP/evidence"
@@ -160,7 +176,6 @@ jobs:
         working-directory: web
         env:
           WALKTHROUGH: '1'
-          WALKTHROUGH_DWELL_MS: '4000'
           WALKTHROUGH_PANGOLIN_API: http://127.0.0.1:13000/api/v1
           WALKTHROUGH_PANGOLIN_EMAIL: admin@example.com
           # The disposable test stack's own placeholders, as in test/pangolin.
@@ -174,6 +189,22 @@ jobs:
             PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/walkthrough-traefik" pnpm exec playwright test
           E2E_BASE_URL=http://127.0.0.1:18490 WALKTHROUGH_LABEL=pangolin \
             PCT_OUTPUT_DIR="$RUNNER_TEMP/evidence/walkthrough-pangolin" pnpm exec playwright test
+      - name: Build paced walkthrough videos from step stills
+        working-directory: web
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          for label in traefik pangolin; do
+            result="$RUNNER_TEMP/evidence/walkthrough-$label"
+            mapfile -d '' first_steps < <(find "$result" -type f -name '01-*.png' -print0)
+            if (( ${#first_steps[@]} != 1 )); then
+              echo "Expected one walkthrough result for $label." >&2
+              exit 1
+            fi
+            bash scripts/pace-walkthrough.sh "$(dirname "${first_steps[0]}")" "$result/paced.mp4"
+          done
       - name: Evidence length
         if: always()
         run: ./scripts/evidence-length.sh "$RUNNER_TEMP/evidence"

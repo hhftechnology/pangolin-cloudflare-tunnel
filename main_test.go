@@ -107,25 +107,22 @@ func TestRun(t *testing.T) {
 		t.Setenv(k, v)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	logs := &syncBuffer{}
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, logs) }()
 
-	deadline := time.Now().Add(10 * time.Second)
-	for health(addr) != 0 {
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatalf("service never became healthy; logs:\n%s", logs.String())
+	wait, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for health(addr) != 0 || len(cf.Ingress()) < 2 {
+		select {
+		case <-wait.Done():
+			t.Fatalf("service did not become healthy and publish routes: %v; logs:\n%s", wait.Err(), logs.String())
+		case <-ticker.C:
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	for len(cf.Ingress()) < 2 { // the catch-all is always there
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatalf("no tunnel routes published; logs:\n%s", logs.String())
-		}
-		time.Sleep(50 * time.Millisecond)
 	}
 
 	cancel()

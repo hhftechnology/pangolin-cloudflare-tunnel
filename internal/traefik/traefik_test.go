@@ -156,7 +156,7 @@ func pagedServer(t *testing.T, total int, failPage int) *httptest.Server {
 		end = min(end, total)
 		routers := make([]Router, 0, end-start)
 		for i := start; i < end; i++ {
-			routers = append(routers, Router{Name: fmt.Sprintf("r%d", i), Status: "enabled", Rule: fmt.Sprintf("Host(`h%d.example.com`)", i)})
+			routers = append(routers, Router{Name: fmt.Sprintf("r%d", i), Status: "enabled", Rule: fmt.Sprintf("Host(`h%d.example.com`)", i), EntryPoints: []string{"websecure"}})
 		}
 		next := 1
 		if total > end {
@@ -377,4 +377,35 @@ func FuzzParsePangolinConfig(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Preserve Traefik's ordinary warning and disabled rows without requiring
+// active-listener fields for an inactive router.
+func TestRoutersDistinguishesInactiveAndMalformedEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		wantErr        bool
+	}{
+		{"disabled", `[{"name":"a@file","status":"disabled"}]`, false},
+		{"warning", `[{"name":"a@file","status":"warning"}]`, false},
+		{"enabled missing rule", `[{"name":"a@file","status":"enabled","entryPoints":["web"]}]`, true},
+		{"enabled empty entrypoint", `[{"name":"a@file","status":"enabled","entryPoints":[" "],"rule":"Host(\"a.example.test\")"}]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, tc.response)
+			}))
+			t.Cleanup(srv.Close)
+			batch, err := NewClient(srv.URL).Routers(t.Context())
+			if tc.wantErr {
+				if err == nil || batch != nil {
+					t.Fatalf("accepted malformed batch: %v %v", batch, err)
+				}
+				return
+			}
+			if err != nil || len(batch) != 1 || batch[0].Enabled() {
+				t.Fatalf("did not preserve inactive router: %v %v", batch, err)
+			}
+		})
+	}
 }

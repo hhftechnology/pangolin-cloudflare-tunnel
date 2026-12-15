@@ -252,7 +252,13 @@ pnpm screenshots                           # refreshes docs/screenshots
 pnpm walkthrough                           # records a video, a trace and a still of every dashboard step
 ```
 
-`PCT_VIDEO=1 pnpm e2e` also records each end-to-end test. Videos, traces and stills go to `web/test-results`, or to `PCT_OUTPUT_DIR`. `WALKTHROUGH_DWELL_MS` sets how long each step stays on screen in the video (3 seconds by default). The walkthrough checks every step it shows, so a recording is also a test run. CI keeps all of it as the `evidence-dashboard` and `evidence-pangolin-1.28.3` artifacts of each run, and its summary lists every video with its length.
+`PCT_VIDEO=1 pnpm e2e` also records each end-to-end test. Videos, traces and stills go to `web/test-results`, or to `PCT_OUTPUT_DIR`. The walkthrough verifies each step without pausing for video pacing. To make a paced MP4 afterwards, run the following from `web` with FFmpeg installed, using the test result directory that contains the numbered screenshots:
+
+```sh
+bash scripts/pace-walkthrough.sh test-results/<walkthrough-result> walkthrough.mp4 3
+```
+
+The last argument is seconds per step (default: 3). CI keeps the original video, trace, step stills and paced MP4 in the `evidence-dashboard` and `evidence-pangolin-1.28.3` artifacts. Its summary lists the original videos and their durations.
 
 `pnpm e2e` starts the fake APIs and the service on loopback ports 18080 to 18082 by itself. To test the Kiri stack instead, run `E2E_BASE_URL=http://127.0.0.1:8080 E2E_PASSWORD=local-dev-password pnpm exec playwright test`.
 
@@ -289,9 +295,11 @@ CI also runs `staticcheck`, `govulncheck`, `go vet` for every build tag, and fuz
 3. Copy `test/live/.env.example` to `test/live/.env`, fill it in and run `chmod 600 test/live/.env`. Git ignores that file, and the script refuses to run if anyone else can read it. The four values can also come from environment variables, such as a secret store, which then win over the file.
 4. Run `test/live/run.sh`. It needs Go 1.27 and Docker with the compose plugin.
 
-The test creates a tunnel named `pct-live-test-<time>`, starts Pangolin, Gerbil, Traefik and the service on loopback, creates resources in Pangolin, and checks that they are published to Cloudflare, that turning one off and deleting one removes its route and record, and that nothing changes while syncing is paused. At the end it deletes every record it made, checks that none are left under the subdomain, deletes the tunnel and writes what it created and removed to `test/live/work/report.json`. The service runs with `DNS_OVERWRITE=false`, so it never replaces a record it didn't make.
+The test creates a uniquely named tunnel and Compose project, starts Pangolin, Gerbil, Traefik and the service on loopback, and checks that both fixture resources reach Cloudflare ingress and DNS. It also verifies that turning one resource off or deleting it removes its route and record, and that pausing sync prevents changes. The harness checks Cloudflare's configuration, not an end-user HTTPS request through the tunnel. `DNS_OVERWRITE=false` keeps unrelated DNS records intact.
 
-If a run is interrupted, `test/live/run.sh cleanup` removes leftover `pct-live-test-` tunnels and their records. To watch the dashboard while the test runs, keep the stack with `LIVE_KEEP_STACK=1` and open `http://127.0.0.1:18580` through an SSH tunnel, such as `ssh -L 18580:127.0.0.1:18580 your-server`. Delete the token when you are done.
+Before mutations, the harness saves its scope to `test/live/work/report.json`. It records the exact tunnel ID before starting the stack, then removes only matching fixture records and the verified tunnel. A workspace lock prevents cleanup while a run is active. If a run is interrupted, run `test/live/run.sh cleanup` from the same checkout with the same Cloudflare account, zone, test domain and Compose override, if used. Cleanup refuses to guess at a tunnel ID when the ledger is missing or incomplete; inspect the exact recorded run manually instead.
+
+To watch the dashboard while the test is running, forward port 18580 over SSH and open `http://127.0.0.1:18580`. The harness removes the temporary password on teardown. Revoke the test token when you are done.
 
 For dashboard work, run `go run ./cmd/fakes` and the service with the variables from `compose.dev.yml`, then `pnpm dev` in `web`. Vite forwards `/api` to the service on port 8080.
 

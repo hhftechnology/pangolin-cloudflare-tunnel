@@ -728,14 +728,20 @@ func TestRunLoop(t *testing.T) {
 
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
 		if ok() {
 			return
 		}
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Fatal("condition not met in time")
+		case <-tick.C:
+		}
 	}
-	t.Fatal("condition not met in time")
 }
 
 func TestResultAndHasSSO(t *testing.T) {
@@ -786,13 +792,11 @@ func TestOtherRules(t *testing.T) {
 		{Hostname: "SSH.example.com", Service: "ssh://10.0.0.5:22"},     // added by hand
 		{Hostname: "old.example.com", Service: "https://Traefik:443/"},  // points at Traefik
 		{Hostname: "gone.example.com", Service: "http://10.0.0.9:8080"}, // published by an earlier sync
-		{Hostname: "rule.example.com", Service: "http://10.0.0.7"},      // a dashboard rule
+		{Hostname: "rule.example.com", Service: "http://10.0.0.7"},      // previously managed dashboard rule
 		{Hostname: "nas.example.com", Path: "/admin", Service: "http://10.0.0.8"},
 		{Service: "http_status:404"},
 	}
-	hosts := published("a.example.com")
-	rules := []store.Rule{{ID: "r1", Hostname: "rule.example.com", Service: "http://10.0.0.7", Disabled: true}}
-	got := OtherRules(cfg, current, hosts, []string{"gone.example.com"}, rules)
+	got := OtherRules(cfg, current, []string{"gone.example.com", "rule.example.com"})
 	if names := hostNames(got); !slices.Equal(names, []string{"ssh.example.com", "nas.example.com"}) {
 		t.Fatalf("kept %v", names)
 	}

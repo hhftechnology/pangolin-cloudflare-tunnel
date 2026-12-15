@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { counts, filterHosts, needsAttention, statusLabel } from "../src/hosts";
+import {
+  counts,
+  filterHosts,
+  hostStatus,
+  needsAttention,
+  statusLabel,
+} from "../src/hosts";
 import { ago, plural } from "../src/ui";
-import { hosts } from "./fixtures";
+import { host, hosts } from "./fixtures";
 
 const names = (list: { hostname: string }[]) => list.map((h) => h.hostname);
 
@@ -44,16 +50,45 @@ describe("counts and labels", () => {
       total: 6,
       published: 4,
       attention: 2,
-      healthy: 3,
-      idle: 1,
+      unpublished: 2,
     });
     expect(counts([])).toEqual({
       total: 0,
       published: 0,
       attention: 0,
-      healthy: 0,
-      idle: 0,
+      unpublished: 0,
     });
+  });
+
+  it("uses confirmed routes for the count, label, and filters", () => {
+    const confirmed = host({ hostname: "live.example.com", route: "live" });
+    const unknown = {
+      ...host({ hostname: "unknown.example.com" }),
+      route: undefined,
+    };
+    const pending = host({ hostname: "pending.example.com", route: "pending" });
+    const failed = host({ hostname: "failed.example.com", route: "failed" });
+    const removing = host({
+      hostname: "removing.example.com",
+      status: "disabled",
+      route: "removing",
+    });
+    const checks = [confirmed, unknown, pending, failed, removing];
+    expect(counts(checks)).toEqual({
+      total: 5,
+      published: 1,
+      unpublished: 4,
+      attention: 1,
+    });
+    expect(filterHosts(checks, "published", "")).toEqual([confirmed]);
+    expect(filterHosts(checks, "off", "")).toEqual(checks.slice(1));
+    expect(checks.map((h) => hostStatus(h)[0])).toEqual([
+      "Published",
+      "Publication unverified",
+      "Waiting to publish",
+      "Not applied",
+      "Removing",
+    ]);
   });
 
   it("flags only states a person has to fix", () => {

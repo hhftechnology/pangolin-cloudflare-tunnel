@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import {
@@ -18,15 +19,26 @@ import {
 } from "./e2e";
 
 const tunnelTarget = "6ff42ae2-765d-4adf-8112-31c55c1551ef.cfargotunnel.com";
-let checkConsole: () => void;
+let checkConsole: (() => void) | undefined;
+const deliberateFailures = new Set<string>();
 
 test.beforeEach(async ({ page, baseURL }) => {
   await resetTraefik();
   await resetService(baseURL!);
   await blockOtherOrigins(page, baseURL!);
-  checkConsole = watchConsole(page);
+  checkConsole = watchConsole(page, (url, status) =>
+    deliberateFailures.has(`${url} ${status}`),
+  );
 });
-test.afterEach(() => checkConsole());
+test.afterEach(() => {
+  const check = checkConsole;
+  checkConsole = undefined;
+  try {
+    check?.();
+  } finally {
+    deliberateFailures.clear();
+  }
+});
 
 test("refuses the API without a session and sends strict security headers", async ({
   request,
@@ -217,29 +229,44 @@ test("follows router changes and leaves Cloudflare alone when Traefik fails", as
 test("pauses syncing, previews the pending change, then applies it on resume", async ({
   page,
 }) => {
+  const host = "photos-" + randomUUID().slice(0, 8) + ".example.com";
   await signIn(page);
+  expect(await hostnames()).not.toContain(host);
+  expect(await recordFor(host)).toBeUndefined();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(page.getByText("Syncing paused", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Sync now" })).toBeDisabled();
-  await addRouter("10-photos-router", "photos.example.com");
+  await addRouter("10-photos-router", host);
   await waitForPolls(page);
-  expect(await hostnames()).not.toContain("photos.example.com");
+  expect(await hostnames()).not.toContain(host);
+  expect(await recordFor(host)).toBeUndefined();
 
   await open(page, "Activity");
   await page.getByRole("button", { name: "Preview changes" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("photos.example.com").first()).toBeVisible();
+  await expect(dialog.getByText(host).first()).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
   await page.getByRole("button", { name: "Resume", exact: true }).click();
-  await expect.poll(hostnames).toContain("photos.example.com");
+  await expect.poll(hostnames).toContain(host);
+  await expect
+    .poll(() => recordFor(host))
+    .toMatchObject({ content: tunnelTarget });
+  // Identify this test's own successful apply, not an earlier test's run.
+  // A scheduled router poll can win the race with the queued settings trigger.
+  const applied = page
+    .getByRole("list", { name: "Sync history" })
+    .locator("li.panel")
+    .filter({ hasText: host });
+  await expect(applied).toHaveCount(1);
+  await expect(applied.locator("summary")).toContainText(
+    /Settings changed|Routers changed/,
+  );
+  await expect(applied.locator("summary")).toContainText("Applied");
+
   await page.getByRole("button", { name: "Sync now" }).click();
   await expect(page.getByText(/already in sync|Sync finished/)).toBeVisible();
-  // The run that applied this test's own change, whatever ran before it.
-  await expect(page.getByRole("list", { name: "Sync history" })).toContainText(
-    "photos.example.com",
-  );
 });
 
 test("remembers the theme and signs out", async ({ page }) => {
@@ -256,5 +283,75 @@ test("remembers the theme and signs out", async ({ page }) => {
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect((await page.request.get("/api/state")).status()).toBe(401);
+});
+
+test("starts and signs in while theme storage is blocked", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+      configurable: true,
+    });
+  });
+  const loginRequests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/login")
+      loginRequests.push(request.method());
+  });
+  await page.goto("/");
+  const input = page.getByLabel("Password", { exact: true });
+  const submit = page.getByRole("button", { name: "Sign in", exact: true });
+  await expect(input).toBeVisible();
+  await submit.click();
+  expect(
+    await input.evaluate(
+      (node) => (node as HTMLInputElement).validity.valueMissing,
+    ),
+  ).toBe(true);
+  expect(loginRequests).toEqual([]);
+  await input.fill(password);
+  await submit.click();
+  await expect(
+    page.getByRole("heading", { name: "Dashboard", level: 1 }),
+  ).toBeVisible();
+  expect(loginRequests).toEqual(["POST"]);
+  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+});
+
+test("a failed sign-out keeps the session after reload until the server revokes it", async ({
+  page,
+  baseURL,
+}) => {
+  await signIn(page);
+  const logout = new URL("/api/logout", baseURL).href;
+  deliberateFailures.add(`${logout} 503`);
+  await page.route(
+    logout,
+    (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: "The service is restarting." },
+      }),
+    { times: 1 },
+  );
+  const signOut = page.getByRole("button", { name: "Sign out" });
+  await signOut.click();
+  await expect(page.getByText(/You are still signed in/)).toBeVisible();
+
+  // The injected failure never reached the application. Reload must use the
+  // still-valid HttpOnly cookie rather than a fake client-only sign-out.
+  await page.reload();
+  const dashboard = page.getByRole("heading", { name: "Dashboard", level: 1 });
+  await expect(dashboard).toBeVisible();
+  expect((await page.request.get("/api/state")).status()).toBe(200);
+
+  await signOut.click();
+  const signInHeading = page.getByRole("heading", { name: "Sign in" });
+  await expect(signInHeading).toBeVisible();
+  await page.reload();
+  await expect(signInHeading).toBeVisible();
   expect((await page.request.get("/api/state")).status()).toBe(401);
 });

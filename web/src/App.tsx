@@ -40,6 +40,7 @@ import { Overview, ProjectLinks, Footer } from "./Overview";
 import { Services } from "./Services";
 import { Activity } from "./Activity";
 import { Settings } from "./Settings";
+import { readTheme, saveTheme } from "./theme";
 
 export function App() {
   const [session, setSession] = useState<Session>();
@@ -164,9 +165,7 @@ function Dashboard({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [dark, setDark] = useState(
-    () => localStorage.getItem("theme") !== "light",
-  );
+  const [dark, setDark] = useState(() => readTheme() === "dark");
   const inflight = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
@@ -174,7 +173,7 @@ function Dashboard({
   }, [page]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
-    localStorage.setItem("theme", dark ? "dark" : "light");
+    saveTheme(dark ? "dark" : "light");
   }, [dark]);
 
   // Each refresh cancels the one before it, so an old answer that arrives

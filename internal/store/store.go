@@ -90,8 +90,9 @@ type Store struct {
 	persistent bool
 }
 
-// Open loads the state from dir. A missing file starts empty. A corrupt
-// file is renamed so it can be inspected, and the store starts empty.
+// Open loads the state from dir. A missing file starts empty. An invalid
+// or unsupported file stops startup and stays in place for recovery, so a
+// later restart cannot silently publish from an empty state.
 // An empty dir keeps the state in memory only.
 func Open(dir string) (*Store, []string, error) {
 	s := &Store{state: empty()}
@@ -107,15 +108,13 @@ func Open(dir string) (*Store, []string, error) {
 		return nil, nil, fmt.Errorf("read state: %w", err)
 	default:
 		var st State
-		if err := json.Unmarshal(b, &st); err != nil || st.Version > 1 {
-			aside := fmt.Sprintf("%s.invalid-%d", s.path, time.Now().Unix())
-			if err := os.Rename(s.path, aside); err != nil {
-				return nil, nil, fmt.Errorf("state file is unreadable and could not be moved aside: %w", err)
-			}
-			notes = append(notes, "state file was unreadable and was moved to "+filepath.Base(aside))
-		} else {
-			s.state = normalize(st)
+		if err := json.Unmarshal(b, &st); err != nil {
+			return nil, nil, fmt.Errorf("read state: invalid JSON; restore the state file before restarting: %w", err)
 		}
+		if st.Version != 1 {
+			return nil, nil, fmt.Errorf("read state: unsupported version %d; restore a compatible state file before restarting", st.Version)
+		}
+		s.state = normalize(st)
 	}
 	if err := s.probe(dir); err != nil {
 		notes = append(notes, "data directory is not writable, dashboard changes are kept in memory only")

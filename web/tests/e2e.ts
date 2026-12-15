@@ -109,11 +109,21 @@ export async function resetTraefik() {
  * every 4xx answer; 400, 401, 403 and 409 are answers the dashboard shows to
  * the user, so they are expected in some tests.
  */
-export function watchConsole(page: Page) {
+export function watchConsole(
+  page: Page,
+  expectedHttpError = (_url: string, _status: number) => false,
+) {
   const problems: string[] = [];
   page.on("console", (m) => {
-    if (m.type() === "error" && !/status of 40[0139]/.test(m.text()))
-      problems.push(m.text());
+    if (m.type() !== "error") return;
+    const status = m.text().match(/status of (\d{3})/);
+    if (
+      status &&
+      (/^40[0139]$/.test(status[1]!) ||
+        expectedHttpError(m.location().url, Number(status[1])))
+    )
+      return;
+    problems.push(m.text());
   });
   page.on("pageerror", (e) => problems.push(e.message));
   return () => expect(problems, "console errors or CSP violations").toEqual([]);

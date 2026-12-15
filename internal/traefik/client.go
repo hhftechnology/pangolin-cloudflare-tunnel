@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -130,8 +131,19 @@ func (c *Client) page(ctx context.Context, page int) ([]Router, int, error) {
 		return nil, 0, errors.New("traefik API returned an invalid router list")
 	}
 	for _, r := range routers {
-		if r.Name == "" {
+		if strings.TrimSpace(r.Name) == "" {
 			return nil, 0, fmt.Errorf("traefik API returned an invalid router list: %w", errNoName)
+		}
+		switch r.Status {
+		case "disabled", "warning":
+			// Traefik can report a router that could not be served.
+		case "enabled":
+			if strings.TrimSpace(r.Rule) == "" || len(r.EntryPoints) == 0 ||
+				slices.ContainsFunc(r.EntryPoints, func(ep string) bool { return strings.TrimSpace(ep) == "" }) {
+				return nil, 0, errors.New("traefik API returned an incomplete enabled router")
+			}
+		default:
+			return nil, 0, errors.New("traefik API returned a router with invalid status")
 		}
 	}
 	n := 1
