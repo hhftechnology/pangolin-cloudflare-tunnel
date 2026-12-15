@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "outDir": "node_modules/.tmp/yads-types",
+    "rootDir": "yads",
+    "tsBuildInfoFile": "node_modules/.tmp/yads.tsbuildinfo",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "types": ["vite/client"]
+  },
+  "include": [
+    "yads/components/Table/*.ts",
+    "yads/components/Table/*.tsx",
+    "yads/components/Badge/*.ts",
+    "yads/components/Badge/*.tsx",
+    "yads/components/Button/*.ts",
+    "yads/components/Button/*.tsx",
+    "yads/components/Checkbox/*.ts",
+    "yads/components/Checkbox/*.tsx",
+    "yads/components/Icon/*.ts",
+    "yads/components/Icon/*.tsx",
+    "yads/components/Divider/*.ts",
+    "yads/components/Divider/*.tsx",
+    "yads/components/TreeList/*.ts",
+    "yads/components/TreeList/*.tsx",
+    "yads/lib/*.ts"
+  ]
+}

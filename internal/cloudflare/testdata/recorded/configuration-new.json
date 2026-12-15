@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": {
+    "tunnel_id": "6ff42ae2-765d-4adf-8112-31c55c1551ef",
+    "version": 0,
+    "config": null,
+    "source": "cloudflare",
+    "created_at": "2026-12-15T01:03:38.914029Z"
+  }
+}

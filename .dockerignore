@@ -1,0 +1,24 @@
+# Allowlist: only what the image build needs.
+**
+!go.mod
+!main.go
+!tunnel_profiles.go
+!traffic_runtime.go
+!internal/
+!internal/**
+!cmd/
+!cmd/**
+!web/
+!web/**
+internal/webui/public/*
+!internal/webui/public/.keep
+web/node_modules/
+web/test-results/
+web/playwright-report/
+web/tests/
+**/*_test.go
+**/testdata/
+**/*.log
+**/.env*
+**/*.pem
+**/*.key
