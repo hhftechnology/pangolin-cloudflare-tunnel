@@ -127,7 +127,7 @@ func TestNewProtectedHostnameThroughDashboard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 		if err != nil || res.StatusCode != expect {
 			t.Fatalf("%s %s: %d, %s, %v", method, path, res.StatusCode, raw, err)

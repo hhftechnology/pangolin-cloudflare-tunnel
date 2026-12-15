@@ -55,7 +55,7 @@ func getOnce(ctx context.Context, client *http.Client, name, url string, header 
 		}
 		return nil, true, fmt.Errorf("%s API is unreachable", name)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500

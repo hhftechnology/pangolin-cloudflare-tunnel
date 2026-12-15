@@ -53,7 +53,7 @@ func TestAccessAdapterContract(t *testing.T) {
 			w.WriteHeader(404)
 			return
 		}
-		fmt.Fprintf(w, `{"success":true,"result":%s}`, result)
+		_, _ = fmt.Fprintf(w, `{"success":true,"result":%s}`, result)
 	}))
 	defer s.Close()
 	c := New(s.URL, "fixture-only", "acct", "tunnel")

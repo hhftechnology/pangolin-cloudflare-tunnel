@@ -546,6 +546,15 @@ func customCatchAll(current []cloudflare.IngressRule) bool {
 	return false
 }
 
+// addressPair reports whether records are exactly one A and one AAAA record.
+func addressPair(records []cloudflare.DNSRecord) bool {
+	if len(records) != 2 {
+		return false
+	}
+	a, b := records[0].Type, records[1].Type
+	return (a == "A" && b == "AAAA") || (a == "AAAA" && b == "A")
+}
+
 func planHost(cfg *config.Config, zone config.Zone, host, target string, existing []cloudflare.DNSRecord) []DNSChange {
 	base := DNSChange{ZoneID: zone.ID, Zone: zone.Domain, Name: host, Type: "CNAME", To: target}
 	if len(existing) == 0 {
@@ -573,9 +582,7 @@ func planHost(cfg *config.Config, zone config.Zone, host, target string, existin
 		c.Reason = "an existing record does not point at this tunnel; set DNS_OVERWRITE=true to replace it"
 		return []DNSChange{c}
 	}
-	if len(existing) != 2 ||
-		!((existing[0].Type == "A" && existing[1].Type == "AAAA") ||
-			(existing[0].Type == "AAAA" && existing[1].Type == "A")) {
+	if !addressPair(existing) {
 		c := base
 		c.Action, c.From = "conflict", describe(existing)
 		c.Reason = "multiple records cannot be replaced automatically except a single A and AAAA pair"

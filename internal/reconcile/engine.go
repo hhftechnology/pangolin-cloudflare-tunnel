@@ -936,9 +936,10 @@ func Apply(ctx context.Context, cf Provider, cfg *config.Config, p Plan, log *sl
 		ops = append(ops, op)
 	}
 	for _, op := range ops {
-		if op.Result == "failed" {
+		switch op.Result {
+		case "failed":
 			log.Warn("change failed", "kind", op.Kind, "action", op.Action, "target", op.Target, "error", op.Error)
-		} else if op.Result == "success" {
+		case "success":
 			log.Info("changed", "kind", op.Kind, "action", op.Action, "target", op.Target)
 		}
 	}

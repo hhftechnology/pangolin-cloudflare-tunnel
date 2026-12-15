@@ -132,7 +132,7 @@ func (c cf) do(method, path string, body, out any) error {
 		// The error names the URL, never the header with the token.
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return fmt.Errorf("%s %s: reading the answer: %w", method, path, err)
@@ -246,7 +246,7 @@ func (l ledger) save() error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	_, err = f.Write(append(raw, '\n'))
 	if err == nil {
 		err = f.Sync()
@@ -264,7 +264,7 @@ func (l ledger) save() error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	return dir.Sync()
 }
 
@@ -274,7 +274,7 @@ func readLedger() (ledger, error) {
 	if err != nil {
 		return l, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&l); err != nil {
@@ -302,10 +302,10 @@ func lockRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
+		_ = f.Close()
 		t.Fatalf("live workspace is busy or cannot be locked: %v", err)
 	}
-	t.Cleanup(func() { f.Close() })
+	t.Cleanup(func() { _ = f.Close() })
 }
 
 func random(t *testing.T, n int) string {
@@ -691,7 +691,7 @@ func (p *pangolin) call(ctx context.Context, method, path string, body any) (int
 	if err != nil {
 		return 0, nil, err.Error()
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var cookies []string
 	for _, ck := range resp.Cookies() {
 		if ck.Value != "" {
@@ -826,7 +826,7 @@ func (d *dash) call(ctx context.Context, method, path string, body, out any) {
 	if err != nil {
 		d.t.Fatalf("dashboard %s %s: %v", method, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	for _, ck := range resp.Cookies() {
 		d.cookie = ck.Name + "=" + ck.Value
 	}

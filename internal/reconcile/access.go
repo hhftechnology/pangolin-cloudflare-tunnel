@@ -211,7 +211,8 @@ func (e *Engine) PreviewAccess(ctx context.Context, host, service, policyID stri
 	if err != nil {
 		return a, policy, err
 	}
-	if len(apps) != 0 && !(reserved && a.Attempted && len(apps) == 1 && apps[0].Exact(host, a.Marker)) {
+	onlyOurs := reserved && a.Attempted && len(apps) == 1 && apps[0].Exact(host, a.Marker)
+	if len(apps) != 0 && !onlyOurs {
 		return a, policy, errors.New("an existing Access application covers this hostname")
 	}
 	return a, policy, nil

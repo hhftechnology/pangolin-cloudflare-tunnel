@@ -165,14 +165,14 @@ func (c *Client) do(ctx context.Context, method, path string, body, result any) 
 			(method == http.MethodGet || resp.StatusCode == http.StatusTooManyRequests) {
 			delay := retryAfter(resp.Header, attempt)
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if err := c.sleep(ctx, delay); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		info, err := decode(resp, result)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return info, err
 	}
 }
@@ -536,7 +536,8 @@ func dnsPageEnd(page, before, count int, info, first *pageInfo) (bool, error) {
 	}
 	pages := max(1, (info.TotalCount+info.PerPage-1)/info.PerPage)
 	// Providers use either zero or one total page for an empty zone.
-	if info.TotalPages != pages && !(info.TotalCount == 0 && info.TotalPages == 0) {
+	emptyZone := info.TotalCount == 0 && info.TotalPages == 0
+	if info.TotalPages != pages && !emptyZone {
 		return false, ErrInvalidResponse
 	}
 	remaining := info.TotalCount - before

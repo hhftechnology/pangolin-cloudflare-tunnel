@@ -22,7 +22,9 @@ func TestTraefikControl(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
 		return resp.StatusCode
 	}
 	count := func() int {
@@ -30,7 +32,7 @@ func TestTraefikControl(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("reading fake routers: %s", resp.Status)
 		}
@@ -55,7 +57,9 @@ func TestTraefikControl(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
 		return resp.StatusCode
 	}
 	if got := status("/api/http/routers"); got != 503 {

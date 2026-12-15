@@ -92,7 +92,7 @@ func (a *api) call(ctx context.Context, method, path string, body any) (int, env
 	if err != nil {
 		return 0, envelope{Message: err.Error()}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var cookies []string
 	for _, c := range resp.Cookies() {
 		if c.Value != "" {
@@ -180,7 +180,7 @@ func cloudflare(ctx context.Context, base string) (cfState, error) {
 	if err != nil {
 		return st, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return st, fmt.Errorf("fake Cloudflare state: %s", resp.Status)
 	}
@@ -403,7 +403,7 @@ func TestPangolin1283(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading the raw traefik-config: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("raw traefik-config: %s", resp.Status)
 		}

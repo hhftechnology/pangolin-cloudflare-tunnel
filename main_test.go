@@ -35,7 +35,9 @@ func TestHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := ln.Addr().String()
-	ln.Close()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name, addr string
@@ -86,7 +88,9 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	for k, v := range map[string]string{
 		"CLOUDFLARE_API_TOKEN":     token,
