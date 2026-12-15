@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "../src/App";
 import type { Session, State } from "../src/api";
-import { state as fixture } from "./fixtures";
+import { host, state as fixture } from "./fixtures";
 
 type Call = { path: string; method: string; body?: unknown; csrf?: string };
 
@@ -20,7 +20,7 @@ function setup({
 }: {
   session?: Session;
   state?: State;
-  respond?: (call: Call) => Response | undefined;
+  respond?: (call: Call) => Response | Promise<Response> | undefined;
 } = {}) {
   const calls: Call[] = [];
   const fetcher = vi.fn(async (path: string, init: RequestInit) => {
@@ -32,7 +32,7 @@ function setup({
       csrf: headers["X-CSRF-Token"],
     };
     calls.push(call);
-    const custom = respond?.(call);
+    const custom = await respond?.(call);
     if (custom) return custom;
     if (call.path === "/session") return Response.json(session);
     if (call.path === "/state") return Response.json(state);
@@ -361,4 +361,155 @@ it("follows the YADS golden rules: semantic tokens only, no raw colors or theme 
   }
   const theme = readFileSync("yads/styles/theme.css", "utf8");
   expect(theme).toContain("@theme");
+});
+
+it("stays signed in and says so when signing out fails", async () => {
+  let fail = true;
+  setup({
+    respond: (c) =>
+      c.path === "/logout" && fail
+        ? Response.json(
+            { error: "The service is restarting." },
+            { status: 503 },
+          )
+        : undefined,
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(
+    await screen.findByText(
+      /You are still signed in\. The service is restarting\./,
+    ),
+  ).toBeDefined();
+  expect(
+    screen.getByRole("heading", { name: "Dashboard", level: 1 }),
+  ).toBeDefined();
+  fail = false;
+  await user.click(screen.getByRole("button", { name: "Sign out" }));
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeDefined();
+});
+
+it("shows a failed reset and runs it once however often it is clicked", async () => {
+  history.replaceState(null, "", "/#Services");
+  let release!: () => void;
+  const { writes } = setup({
+    respond: (c) =>
+      c.method === "DELETE"
+        ? new Promise<Response>((done) => {
+            release = () =>
+              done(
+                Response.json(
+                  { error: "Cloudflare refused." },
+                  { status: 502 },
+                ),
+              );
+          })
+        : undefined,
+  });
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Edit vault.example.com" }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  const reset = within(dialog).getByRole("button", { name: "Use defaults" });
+  await user.click(reset);
+  await user.click(reset);
+  expect((reset as HTMLButtonElement).disabled).toBe(true);
+  expect(
+    (
+      within(dialog).getByRole("button", {
+        name: "Working…",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  release();
+  expect(await within(dialog).findByText("Cloudflare refused.")).toBeDefined();
+  expect(screen.getByRole("dialog")).toBeDefined();
+  expect(writes()).toHaveLength(1);
+});
+
+it("never says Cloudflare matched after a failed or held run", async () => {
+  history.replaceState(null, "", "/#Activity");
+  const s = fixture();
+  const base = s.history![1]!;
+  s.history = [
+    {
+      ...base,
+      id: "f",
+      result: "failed",
+      error: "Cloudflare API error 500",
+      operations: null,
+    },
+    {
+      ...base,
+      id: "h",
+      result: "held",
+      error: "Holding back: 4 of 5 hostnames (80%) would be removed.",
+      operations: [],
+    },
+    { ...base, id: "u", result: "unchanged", operations: null },
+  ];
+  setup({ state: s });
+  const runs = await screen.findAllByText(
+    /Nothing was changed|already matched/,
+  );
+  expect(runs.map((r) => r.textContent)).toEqual([
+    "The sync stopped before it could change Cloudflare. Nothing was changed.",
+    "Nothing was changed. Use Sync now to apply it anyway.",
+    "Cloudflare already matched. 4 hostnames published.",
+  ]);
+  expect(screen.getAllByText("Held back").length).toBeGreaterThan(0);
+});
+
+it("shows a hostname as live only once Cloudflare has its route", async () => {
+  history.replaceState(null, "", "/#Services");
+  const s = fixture();
+  s.status.hosts = [
+    host({ hostname: "new.example.com", route: "pending", dns: "create" }),
+    host({ hostname: "broken.example.com", route: "failed" }),
+    host({
+      hostname: "old.example.com",
+      status: "removing",
+      route: "removing",
+      reason: "Syncing is paused",
+    }),
+    host({ hostname: "mixed.example.com", protectedPartly: true }),
+  ];
+  setup({ state: s });
+  const list = await screen.findByRole("region", { name: "Hostnames" });
+  const row = (name: string) =>
+    within(list).getByText(name).closest("li") as HTMLElement;
+  expect(
+    within(row("new.example.com")).getByText("Waiting to publish"),
+  ).toBeDefined();
+  expect(
+    within(row("broken.example.com")).getByText("Not applied"),
+  ).toBeDefined();
+  expect(within(row("old.example.com")).getByText("Removing")).toBeDefined();
+  expect(
+    within(row("mixed.example.com")).getByText("Pangolin auth on some paths"),
+  ).toBeDefined();
+  expect(
+    within(row("mixed.example.com")).queryByText("Pangolin auth"),
+  ).toBeNull();
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Needs attention" }));
+  expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+});
+
+it("says when syncs only record what they would do", async () => {
+  const s = fixture();
+  s.settings.dryRun = true;
+  s.settings.maxRemovePercent = 0;
+  setup({ state: s });
+  expect(
+    await screen.findByText("Dry run: Cloudflare is not changed"),
+  ).toBeDefined();
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Settings" }));
+  expect(await screen.findByText("DRY_RUN")).toBeDefined();
+  expect(screen.getByText("SYNC_MAX_REMOVE_PERCENT")).toBeDefined();
+  expect(screen.getByText("Off")).toBeDefined();
 });

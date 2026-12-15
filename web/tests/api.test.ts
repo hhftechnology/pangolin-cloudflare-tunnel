@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ApiError, client } from "../src/api";
+import { ApiError, client, startPolling } from "../src/api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -76,4 +76,64 @@ it("ends the session on 401 for signed-in requests", async () => {
     "Wrong password.",
   );
   expect(expire).toHaveBeenCalledOnce();
+});
+
+it("passes a cancel signal through and reports a cancelled read as such", async () => {
+  const fetcher = vi.fn(
+    (_: string, init: RequestInit) =>
+      new Promise<Response>((_, fail) =>
+        init.signal!.addEventListener("abort", () =>
+          fail(new DOMException("aborted", "AbortError")),
+        ),
+      ),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const expire = vi.fn();
+  const request = new AbortController();
+  const read = client("t", expire).state(request.signal);
+  request.abort();
+  await expect(read).rejects.toMatchObject({ name: "AbortError" });
+  expect(expire).not.toHaveBeenCalled();
+});
+
+it("polls again only after the last read has settled", async () => {
+  vi.useFakeTimers();
+  try {
+    const pending: (() => void)[] = [];
+    const load = vi.fn(() => new Promise<void>((done) => pending.push(done)));
+    const stop = startPolling(load, 5000, () => true);
+    expect(load).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30000); // a slow service
+    expect(load).toHaveBeenCalledTimes(1);
+    pending.shift()!();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(load).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(load).toHaveBeenCalledTimes(2);
+    stop();
+    pending.shift()!();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(load).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps polling after a failed read and skips reads while hidden", async () => {
+  vi.useFakeTimers();
+  try {
+    let visible = false;
+    const load = vi.fn(async () => {
+      throw new Error("down");
+    });
+    const stop = startPolling(load, 1000, () => visible);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(load).not.toHaveBeenCalled();
+    visible = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(load).toHaveBeenCalledTimes(2);
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
 });

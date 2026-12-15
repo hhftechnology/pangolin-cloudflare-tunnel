@@ -93,10 +93,7 @@ function RunCard({ run }: { run: Run }) {
         </summary>
         {run.error && <p className="row problem">{run.error}</p>}
         {ops.length === 0 ? (
-          <p className="row subtle">
-            Cloudflare already matched. {plural(run.published, "hostname")}{" "}
-            published.
-          </p>
+          <p className="row subtle">{emptyRunText(run)}</p>
         ) : (
           <ul>
             {ops.map((op, i) => (
@@ -104,7 +101,7 @@ function RunCard({ run }: { run: Run }) {
                 <code>{op.target}</code>
                 <span className="subtle">
                   {op.kind === "dns" ? "DNS " : "Ingress "}
-                  {op.action}
+                  {op.action === "read" ? "could not be read" : op.action}
                   {op.detail && ": " + op.detail}
                 </span>
                 <div className="stack tight-stack">
@@ -135,6 +132,7 @@ function RunCard({ run }: { run: Run }) {
 const dnsVerb: Record<DNSChange["action"], string> = {
   create: "Create",
   update: "Replace",
+  replace: "Replace all",
   delete: "Delete",
   conflict: "Leave alone",
 };
@@ -144,14 +142,30 @@ export function PlanView({ plan }: { plan: Plan }) {
   const added = plan.ingressAdded ?? [];
   const removed = plan.ingressRemoved ?? [];
   const kept = plan.ingressKept ?? [];
+  const held = plan.ingressHeld ?? [];
+  const unreadable = plan.unreadableZones ?? [];
   const nothing = !plan.ingressChanged && dns.length === 0;
   return (
     <div className="stack">
       {(plan.warnings ?? []).map((w) => (
         <Banner key={w} type="warning" title={w} />
       ))}
+      {unreadable.length > 0 && (
+        <Banner
+          type="warning"
+          title={
+            "DNS could not be read for " +
+            plural(unreadable.length, "zone") +
+            ", so its records are left as they are."
+          }
+        />
+      )}
       {nothing ? (
-        <p>Cloudflare already matches. A sync would change nothing.</p>
+        <p>
+          {unreadable.length > 0
+            ? "Nothing else would change."
+            : "Cloudflare already matches. A sync would change nothing."}
+        </p>
       ) : (
         <>
           <p className="subtle">
@@ -188,6 +202,17 @@ export function PlanView({ plan }: { plan: Plan }) {
               ))}
             </p>
           )}
+          {held.length > 0 && (
+            <p className="subtle">
+              Routes kept until their router can be read again:{" "}
+              {held.map((h, i) => (
+                <span key={h}>
+                  {i > 0 && ", "}
+                  <code>{h}</code>
+                </span>
+              ))}
+            </p>
+          )}
           {dns.length > 0 && (
             <div className="diff stack">
               <strong>DNS records</strong>
@@ -206,4 +231,24 @@ export function PlanView({ plan }: { plan: Plan }) {
       )}
     </div>
   );
+}
+
+// What a run with no changes listed means depends on how it ended: only an
+// "unchanged" run found Cloudflare already matching.
+export function emptyRunText(run: Run) {
+  switch (run.result) {
+    case "unchanged":
+    case "success":
+      return (
+        "Cloudflare already matched. " +
+        plural(run.published, "hostname") +
+        " published."
+      );
+    case "held":
+      return "Nothing was changed. Use Sync now to apply it anyway.";
+    case "dry-run":
+      return "Dry run: nothing would change.";
+    default:
+      return "The sync stopped before it could change Cloudflare. Nothing was changed.";
+  }
 }

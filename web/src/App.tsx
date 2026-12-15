@@ -19,7 +19,14 @@ import {
   Settings as SettingsIcon,
   Sun,
 } from "lucide-react";
-import { client, errorText, type Api, type Session, type State } from "./api";
+import {
+  client,
+  errorText,
+  startPolling,
+  type Api,
+  type Session,
+  type State,
+} from "./api";
 import {
   Banner,
   Brand,
@@ -76,7 +83,9 @@ export function App() {
       api={api}
       session={session}
       logout={async () => {
-        await api.logout().catch(() => undefined);
+        // Sign out in the browser only once the server has ended the
+        // session; a 401 here means it already had, and expires it too.
+        await api.logout();
         expire();
       }}
     />
@@ -130,6 +139,10 @@ export type Ui = {
   navigate: (page: Page) => void;
 };
 
+export const POLL_INTERVAL = 5000;
+const REQUEST_LIMIT = 15000;
+const timedOut = new Error("timed out");
+
 function initialPage(): Page {
   const hash = location.hash.slice(1);
   return Object.hasOwn(tabs, hash) ? (hash as Page) : "Dashboard";
@@ -154,7 +167,7 @@ function Dashboard({
   const [dark, setDark] = useState(
     () => localStorage.getItem("theme") !== "light",
   );
-  const generation = useRef(0);
+  const inflight = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     history.replaceState(null, "", "#" + page);
@@ -164,27 +177,37 @@ function Dashboard({
     localStorage.setItem("theme", dark ? "dark" : "light");
   }, [dark]);
 
+  // Each refresh cancels the one before it, so an old answer that arrives
+  // late never replaces a newer one, and gives up after a while so a hung
+  // request can't stop the dashboard from updating.
   const refresh = useCallback(async () => {
-    const stamp = ++generation.current;
+    inflight.current?.abort();
+    const request = new AbortController();
+    inflight.current = request;
+    const limit = setTimeout(() => request.abort(timedOut), REQUEST_LIMIT);
     try {
-      const s = await api.state();
-      if (stamp !== generation.current) return;
+      const s = await api.state(request.signal);
+      if (request.signal.aborted) return;
       setState(s);
       setError("");
     } catch (e) {
-      if (stamp === generation.current) setError(errorText(e));
+      if (request.signal.reason === timedOut)
+        setError("The service did not answer in time. Trying again.");
+      else if (!request.signal.aborted) setError(errorText(e));
+    } finally {
+      clearTimeout(limit);
+      if (inflight.current === request) inflight.current = undefined;
     }
   }, [api]);
 
+  // Poll again a few seconds after the last answer, never on a fixed beat,
+  // so a slow service is never sent a second request while one is waiting.
   useEffect(() => {
     if (modal) return;
-    void refresh();
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh();
-    }, 5000);
+    const stop = startPolling(refresh, POLL_INTERVAL);
     return () => {
-      clearInterval(timer);
-      generation.current++;
+      stop();
+      inflight.current?.abort();
     };
   }, [refresh, modal]);
 
@@ -210,6 +233,21 @@ function Dashboard({
     } catch (e) {
       setError(errorText(e));
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signOut() {
+    if (busy) return;
+    setBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      await logout(); // on success this page goes away
+    } catch (e) {
+      setError(
+        "You are still signed in. " + errorText(e) + " Try signing out again.",
+      );
       setBusy(false);
     }
   }
@@ -299,7 +337,9 @@ function Dashboard({
                       ? "Everything is already in sync."
                       : run.result === "success"
                         ? "Sync finished."
-                        : "Sync finished with errors. See Activity.";
+                        : run.result === "dry-run"
+                          ? "Dry run finished. Nothing was changed. See Activity."
+                          : "Sync finished with errors. See Activity.";
                   })
                 }
               >
@@ -310,7 +350,8 @@ function Dashboard({
                   appearance="ghost"
                   aria-label="Sign out"
                   startIcon={LogOut}
-                  onClick={() => void logout()}
+                  disabled={busy}
+                  onClick={() => void signOut()}
                 />
               )}
             </div>

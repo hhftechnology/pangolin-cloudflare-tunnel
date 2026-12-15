@@ -72,7 +72,13 @@ type FormProps = {
   action: (data: FormData) => Promise<void>;
   destructive?: boolean;
   cancel?: () => void;
-  extra?: ReactNode;
+  // A second action beside the form's own, such as a reset. It shares the
+  // form's busy state and error banner, so a click can't run twice and a
+  // failure is shown instead of lost.
+  extra?: (
+    run: (task: () => Promise<void>) => void,
+    busy: boolean,
+  ) => ReactNode;
 };
 
 export function Form({
@@ -85,29 +91,32 @@ export function Form({
 }: FormProps) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  async function run(task: () => Promise<void>) {
+    if (busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      await task();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <form
       className="stack"
       noValidate
       onSubmit={async (event) => {
         event.preventDefault();
-        if (busy) return;
         const data = new FormData(event.currentTarget);
-        setError("");
-        setBusy(true);
-        try {
-          await action(data);
-        } catch (e) {
-          setError(errorText(e));
-        } finally {
-          setBusy(false);
-        }
+        await run(() => action(data));
       }}
     >
       {children}
       {error && <Banner type="danger" title={error} />}
       <div className="bar form-actions">
-        <div className="line">{extra}</div>
+        <div className="line">{extra?.((task) => void run(task), busy)}</div>
         <div className="line">
           {cancel && (
             <Button appearance="secondary" onClick={cancel} disabled={busy}>

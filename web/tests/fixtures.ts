@@ -10,6 +10,8 @@ export const host = (h: Partial<Host> & { hostname: string }): Host => ({
   pangolinUI: false,
   dns: "ok",
   ...h,
+  route:
+    h.route ?? ((h.status ?? "published") === "published" ? "live" : undefined),
 });
 
 export const hosts: Host[] = [
@@ -142,6 +144,8 @@ export function state(overrides: Partial<State> = {}): State {
       ignorePatterns: [],
       dnsCleanup: true,
       dnsOverwrite: true,
+      dryRun: false,
+      maxRemovePercent: 50,
       persistent: true,
       authMode: "password",
       version: "2.0.0-test",

@@ -13,8 +13,8 @@ import type { Ui } from "./App";
 import {
   dnsLabel,
   filterHosts,
+  hostStatus,
   sourceLabel,
-  statusLabel,
   type Filter,
 } from "./hosts";
 import { InputGroup } from "../yads/components/Input";
@@ -132,7 +132,7 @@ export function Services({ ui }: { ui: Ui }) {
 }
 
 function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
-  const [label, tone] = statusLabel[h.status] ?? [h.status, "off"];
+  const [label, tone] = hostStatus(h);
   const dns = h.status === "published" && h.dns ? dnsLabel[h.dns] : undefined;
   return (
     <li className="row host-row">
@@ -145,6 +145,11 @@ function HostRow({ host: h, ui, rule }: { host: Host; ui: Ui; rule?: Rule }) {
           {h.protected && (
             <Badge color="teal" startIcon={KeyRound}>
               Pangolin auth
+            </Badge>
+          )}
+          {h.protectedPartly && (
+            <Badge color="amber" startIcon={KeyRound}>
+              Pangolin auth on some paths
             </Badge>
           )}
           {h.pangolinUI && (
@@ -218,16 +223,19 @@ export function HostEditor({ ui, host }: { ui: Ui; host: Host }) {
     <Form
       submit="Save"
       cancel={ui.close}
-      extra={
+      extra={(run, busy) =>
         host.override && (
           <Button
             appearance="ghost"
             startIcon={RotateCcw}
-            onClick={async () => {
-              await ui.api.resetHost(host.hostname);
-              ui.close();
-              await ui.refresh();
-            }}
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                await ui.api.resetHost(host.hostname);
+                ui.close();
+                await ui.refresh();
+              })
+            }
           >
             Use defaults
           </Button>

@@ -67,6 +67,17 @@ export function Settings({ ui }: { ui: Ui }) {
           <Row label="Remove stale DNS records" env="ENABLE_DNS_CLEANUP">
             {yesNo(s.dnsCleanup)}
           </Row>
+          <Row label="Dry run (record changes only)" env="DRY_RUN">
+            {yesNo(s.dryRun)}
+          </Row>
+          <Row
+            label="Hold automatic syncs that remove more than"
+            env="SYNC_MAX_REMOVE_PERCENT"
+          >
+            {s.maxRemovePercent > 0
+              ? s.maxRemovePercent + "% of hostnames"
+              : "Off"}
+          </Row>
         </dl>
       </section>
       <section className="panel" aria-labelledby="src">
@@ -109,12 +120,10 @@ export function Settings({ ui }: { ui: Ui }) {
         </h2>
         <dl>
           <Row label="Check for changes every" env="POLL_INTERVAL">
-            {s.pollSeconds} seconds
+            {duration(s.pollSeconds)}
           </Row>
           <Row label="Full resync every" env="RESYNC_INTERVAL">
-            {s.resyncSeconds
-              ? Math.round(s.resyncSeconds / 60) + " minutes"
-              : "Off"}
+            {s.resyncSeconds ? duration(s.resyncSeconds) : "Off"}
           </Row>
           <Row label="Settings saved to disk" env="DATA_DIR">
             {s.persistent ? "Yes" : "No, the data directory is not writable"}
@@ -131,4 +140,19 @@ export function Settings({ ui }: { ui: Ui }) {
       </section>
     </>
   );
+}
+
+/** "1 second", "90 seconds", "5 minutes" or "2 hours", always exact. */
+export function duration(seconds: number) {
+  const units: [number, string][] = [
+    [3600, "hour"],
+    [60, "minute"],
+    [1, "second"],
+  ];
+  const [size, unit] = units.find(([size]) => seconds % size === 0) ?? [
+    1,
+    "second",
+  ];
+  const n = seconds / size;
+  return n + " " + unit + (n === 1 ? "" : "s");
 }

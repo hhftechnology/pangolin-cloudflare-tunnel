@@ -98,3 +98,15 @@ describe("formatting", () => {
     expect(ago("2026-01-01T12:00:30Z", now)).toBe("in 30 seconds");
   });
 });
+
+describe("duration", () => {
+  it("names exact units", async () => {
+    const { duration } = await import("../src/Settings");
+    expect(duration(1)).toBe("1 second");
+    expect(duration(10)).toBe("10 seconds");
+    expect(duration(90)).toBe("90 seconds");
+    expect(duration(300)).toBe("5 minutes");
+    expect(duration(3600)).toBe("1 hour");
+    expect(duration(7200)).toBe("2 hours");
+  });
+});

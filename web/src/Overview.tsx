@@ -59,7 +59,7 @@ export function Footer({ version }: { version: string }) {
 export function runTone(result: Run["result"]) {
   return result === "success" || result === "unchanged"
     ? "good"
-    : result === "partial"
+    : result === "partial" || result === "held" || result === "dry-run"
       ? "wait"
       : "bad";
 }
@@ -69,6 +69,8 @@ export const runLabel: Record<Run["result"], string> = {
   unchanged: "No changes",
   partial: "Partly applied",
   failed: "Failed",
+  held: "Held back",
+  "dry-run": "Dry run",
 };
 
 function Ring({ percent, label }: { percent: number; label: string }) {
@@ -120,6 +122,12 @@ export function Overview({ ui }: { ui: Ui }) {
       {status.tunnelError && (
         <Banner type="warning" title="Tunnel status unavailable">
           {status.tunnelError}
+        </Banner>
+      )}
+      {settings.dryRun && (
+        <Banner type="warning" title="Dry run: Cloudflare is not changed">
+          Syncs only record what they would do. Set DRY_RUN=false to apply
+          changes.
         </Banner>
       )}
       {!settings.persistent && (

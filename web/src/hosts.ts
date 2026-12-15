@@ -13,7 +13,21 @@ export const statusLabel: Record<HostStatus, [string, Tone]> = {
   "pattern-rule": ["Pattern rule", "off"],
   invalid: ["Invalid hostname", "bad"],
   shadowed: ["Shadowed", "off"],
+  removing: ["Removing", "wait"],
 };
+
+/**
+ * The label for a host's status. A published host is shown as live only
+ * once Cloudflare has its route, so a paused or failed sync never reads as
+ * done.
+ */
+export function hostStatus(h: Host): [string, Tone] {
+  if (h.status === "published") {
+    if (h.route === "pending") return ["Waiting to publish", "wait"];
+    if (h.route === "failed") return ["Not applied", "bad"];
+  }
+  return statusLabel[h.status] ?? [h.status, "off"];
+}
 
 export const dnsLabel: Record<Exclude<DNSState, "">, [string, Tone]> = {
   ok: ["DNS ready", "good"],
@@ -45,6 +59,7 @@ export function needsAttention(h: Host) {
     h.status === "no-zone" ||
     h.status === "invalid" ||
     h.status === "router-disabled" ||
+    (h.status === "published" && h.route === "failed") ||
     h.dns === "conflict" ||
     h.dns === "error"
   );
@@ -80,7 +95,8 @@ export function counts(hosts: Host[]) {
   const published = hosts.filter((h) => h.status === "published").length;
   const attention = hosts.filter(needsAttention).length;
   const healthy = hosts.filter(
-    (h) => h.status === "published" && !needsAttention(h),
+    (h) =>
+      h.status === "published" && h.route !== "pending" && !needsAttention(h),
   ).length;
   return {
     total: hosts.length,

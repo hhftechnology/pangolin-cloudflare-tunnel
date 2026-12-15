@@ -23,7 +23,11 @@ export type HostStatus =
   | "router-disabled"
   | "pattern-rule"
   | "invalid"
-  | "shadowed";
+  | "shadowed"
+  | "removing";
+
+// Where a hostname's route stands in Cloudflare, as opposed to in Pangolin.
+export type RouteState = "live" | "pending" | "removing" | "failed";
 
 export type DNSState =
   "ok" | "create" | "update" | "conflict" | "unknown" | "error" | "";
@@ -41,6 +45,8 @@ export type Host = {
   noTLSVerify: boolean;
   http2Origin: boolean;
   protected: boolean;
+  protectedPartly?: boolean;
+  route?: RouteState;
   pangolinUI: boolean;
   override?: HostOverride;
   dns?: DNSState;
@@ -101,7 +107,7 @@ export type Run = {
   trigger: string;
   startedAt: string;
   finishedAt: string;
-  result: "success" | "unchanged" | "partial" | "failed";
+  result: "success" | "unchanged" | "partial" | "failed" | "held" | "dry-run";
   published: number;
   error?: string;
   operations: Operation[] | null;
@@ -125,6 +131,8 @@ export type Settings = {
   ignorePatterns: string[];
   dnsCleanup: boolean;
   dnsOverwrite: boolean;
+  dryRun: boolean;
+  maxRemovePercent: number;
   persistent: boolean;
   authMode: string;
   version: string;
@@ -141,7 +149,7 @@ export type State = {
 };
 
 export type DNSChange = {
-  action: "create" | "update" | "delete" | "conflict";
+  action: "create" | "update" | "replace" | "delete" | "conflict";
   zoneId: string;
   zone?: string;
   name: string;
@@ -158,6 +166,8 @@ export type Plan = {
   ingressAdded: string[] | null;
   ingressRemoved: string[] | null;
   ingressKept?: string[] | null;
+  ingressHeld?: string[] | null;
+  unreadableZones?: string[] | null;
   dns: DNSChange[] | null;
   warnings: string[] | null;
 };
@@ -186,6 +196,7 @@ export function client(csrf?: string, onExpire?: () => void) {
     method: Method,
     path: string,
     body?: unknown,
+    signal?: AbortSignal,
   ): Promise<T> {
     let response: Response;
     try {
@@ -199,8 +210,10 @@ export function client(csrf?: string, onExpire?: () => void) {
           ...(csrf && method !== "GET" ? { "X-CSRF-Token": csrf } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
       });
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw error;
       throw new ApiError(
         "Could not reach the service. Check that it is running.",
         0,
@@ -225,7 +238,8 @@ export function client(csrf?: string, onExpire?: () => void) {
     login: (password: string) =>
       request<Session>("POST", "/login", { password }),
     logout: () => request<void>("POST", "/logout"),
-    state: () => request<State>("GET", "/state"),
+    state: (signal?: AbortSignal) =>
+      request<State>("GET", "/state", undefined, signal),
     plan: () => request<Plan>("GET", "/plan"),
     sync: () => request<Run>("POST", "/sync", {}),
     pause: (paused: boolean) =>
@@ -243,3 +257,30 @@ export type Api = ReturnType<typeof client>;
 
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Could not reach the service.";
+
+/**
+ * Calls load now and then again `every` ms after each call settles, so a
+ * slow answer is never overlapped by the next request. Returns a function
+ * that stops it.
+ */
+export function startPolling(
+  load: () => Promise<void>,
+  every: number,
+  visible = () => !document.hidden,
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const tick = async () => {
+    try {
+      if (visible()) await load();
+    } catch {
+      // load shows its own errors; polling carries on regardless.
+    }
+    if (!stopped) timer = setTimeout(tick, every);
+  };
+  void tick();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
