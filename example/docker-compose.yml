@@ -1,6 +1,7 @@
-# Pangolin 1.28.3 as its installer lays it out, plus cloudflared and this
-# service. If you already ran the installer, keep its file and add the last
-# two services to it.
+# One environment-configured Cloudflare tunnel with one or more domains.
+# This uses Pangolin 1.28.3 with Gerbil. If you already ran the installer,
+# keep its file and add the last two services to it.
+# For multiple tunnels or a standalone Traefik setup, see example/README.md.
 #
 # In this layout Traefik shares Gerbil's network, so Traefik answers on the
 # name "gerbil": its API on gerbil:8080 and its HTTPS entrypoint on gerbil:443.
@@ -96,11 +97,11 @@ services:
       # - PANGOLIN_API_ENDPOINT=http://pangolin:3001/api/v1
       # - PANGOLIN_API_TOKEN=${PANGOLIN_API_TOKEN:-}
 
-      # Zones: one zone, or several
+      # Choose the single-zone pair or the multi-domain pair in .env.
       - CLOUDFLARE_ZONE_ID=${CLOUDFLARE_ZONE_ID:-}
       - DOMAIN_NAME=${DOMAIN_NAME:-}
-      # - CLOUDFLARE_ZONE_IDS=${CLOUDFLARE_ZONE_IDS:-}
-      # - DOMAIN_NAMES=${DOMAIN_NAMES:-}
+      - CLOUDFLARE_ZONE_IDS=${CLOUDFLARE_ZONE_IDS:-}
+      - DOMAIN_NAMES=${DOMAIN_NAMES:-}
 
       # Dashboard: set a password of 12 or more characters to turn it on
       - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD:-}

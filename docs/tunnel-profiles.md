@@ -9,6 +9,9 @@ profiles, including an overlapping parent/subdomain. Separate subdomains of
 the same Cloudflare zone can use different tunnels if neither covers the
 other. Each tunnel must have its own running Cloudflare connector.
 
+For runnable examples for standalone Traefik, Gerbil, or external
+connectors, see the [Compose examples](../example/README.md).
+
 ## Optional first-time setup
 
 1. Keep the dashboard behind a private, trusted network using HTTPS from your

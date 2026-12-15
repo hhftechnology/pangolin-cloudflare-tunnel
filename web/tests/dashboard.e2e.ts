@@ -390,11 +390,13 @@ test("scopes services and previews to the selected tunnel and requires explicit 
     expect(scope(route)).toBeUndefined();
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/deactivate")) {
+      expect(path).toBe(`/api/profiles/${profile.id}/deactivate`);
       deactivateCalls++;
       profile.active = false;
       return route.fulfill({ json: profile });
     }
     if (path.endsWith("/activate")) {
+      expect(path).toBe(`/api/profiles/${profile.id}/activate`);
       activateCalls++;
       profile.active = true;
       return route.fulfill({ json: profile });
@@ -474,7 +476,12 @@ test("scopes services and previews to the selected tunnel and requires explicit 
   await page.keyboard.press("Escape");
 
   await open(page, "Settings");
-  await page.getByRole("button", { name: "Activate", exact: true }).click();
+  const profileCard = page.getByRole("article").filter({
+    has: page.getByRole("heading", { name: profile.label, exact: true }),
+  });
+  await profileCard
+    .getByRole("button", { name: "Activate", exact: true })
+    .click();
   expect(activateCalls).toBe(0);
   await modal
     .getByRole("button", { name: "Activate profile", exact: true })
@@ -482,7 +489,9 @@ test("scopes services and previews to the selected tunnel and requires explicit 
   await expect(page.getByRole("button", { name: "Sync now" })).toBeEnabled();
   expect(activateCalls).toBe(1);
 
-  await page.getByRole("button", { name: "Deactivate", exact: true }).click();
+  await profileCard
+    .getByRole("button", { name: "Deactivate", exact: true })
+    .click();
   await modal
     .getByRole("button", { name: "Deactivate profile", exact: true })
     .click();

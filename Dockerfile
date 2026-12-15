@@ -18,7 +18,7 @@ ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod ./
 RUN go mod download && go mod verify
-COPY main.go ./
+COPY main.go tunnel_profiles.go ./
 COPY internal/ internal/
 COPY --from=ui /src/internal/webui/public/ internal/webui/public/
 ARG TARGETOS=linux
@@ -48,7 +48,7 @@ RUN mkdir -p /data && chown 65532:65532 /data && chmod 0700 /data
 FROM scratch
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="pangolin-cloudflare-tunnel" \
-      org.opencontainers.image.description="Publishes Pangolin and Traefik routes through a Cloudflare Tunnel, with a dashboard" \
+      org.opencontainers.image.description="Publishes Pangolin and Traefik routes across Cloudflare tunnels, with a dashboard" \
       org.opencontainers.image.source="https://github.com/hhftechnology/pangolin-cloudflare-tunnel" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="$VERSION"
