@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FileDiff, History } from "lucide-react";
 import {
   errorText,
+  type Api,
   type DNSChange,
   type Operation,
   type Plan,
@@ -11,6 +12,7 @@ import type { Ui } from "./App";
 import { runLabel, runTone } from "./Overview";
 import { triggerLabel } from "./hosts";
 import { Accordion } from "../yads/components/Accordion";
+import { Panel } from "../yads/components/Panel";
 import {
   Banner,
   Button,
@@ -23,32 +25,37 @@ import {
   when,
 } from "./ui";
 
-export function Activity({ ui }: { ui: Ui }) {
-  const history = ui.state.history ?? [];
+export function useActivityPreview(api: Api, active: boolean) {
+  const [open, setOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [plan, setPlan] = useState<Plan>();
   const [error, setError] = useState("");
-
   const pending = useRef<AbortController | undefined>(undefined);
   const previewButton = useRef<HTMLButtonElement>(null);
 
-  useEffect(
-    () => () => {
-      pending.current?.abort();
-      pending.current = undefined;
-    },
-    [],
-  );
+  function cancelRequest() {
+    pending.current?.abort();
+    pending.current = undefined;
+  }
+
+  useEffect(() => {
+    if (!active) {
+      setOpen(false);
+      setChecking(false);
+    }
+    return cancelRequest;
+  }, [active]);
 
   async function preview() {
     if (pending.current) return;
     const request = new AbortController();
     pending.current = request;
+    setOpen(true);
     setChecking(true);
     setError("");
     setPlan(undefined);
     try {
-      const plan = await ui.api.plan(request.signal);
+      const plan = await api.plan(request.signal);
       if (pending.current === request) setPlan(plan);
     } catch (e) {
       if (pending.current === request) setError(errorText(e));
@@ -60,6 +67,61 @@ export function Activity({ ui }: { ui: Ui }) {
     }
   }
 
+  return {
+    trigger: (
+      <Button
+        ref={previewButton}
+        appearance="secondary"
+        startIcon={FileDiff}
+        aria-expanded={open}
+        onClick={() => {
+          if (open) close();
+          else void preview();
+        }}
+      >
+        Preview changes
+      </Button>
+    ),
+    panel: active && (
+      <Panel
+        aria-label="Pending changes"
+        open={open}
+        finalFocus={previewButton}
+        onOpenChange={(next) => {
+          if (!next) close();
+        }}
+      >
+        <Panel.Header>Pending changes</Panel.Header>
+        <Panel.Body>
+          {checking && <LoadingPanel label="Checking pending changes…" />}
+          {error && (
+            <Banner type="danger" title="Couldn’t load pending changes">
+              {error}
+              <Button appearance="secondary" onClick={() => void preview()}>
+                Retry preview
+              </Button>
+            </Banner>
+          )}
+          {plan && <PlanView plan={plan} />}
+        </Panel.Body>
+      </Panel>
+    ),
+  };
+
+  function close() {
+    cancelRequest();
+    setOpen(false);
+  }
+}
+
+export function Activity({
+  ui,
+  previewTrigger,
+}: {
+  ui: Ui;
+  previewTrigger: ReactNode;
+}) {
+  const history = ui.state.history ?? [];
   return (
     <>
       <div className="bar heading">
@@ -70,41 +132,8 @@ export function Activity({ ui }: { ui: Ui }) {
             hand.
           </Text>
         </div>
-        <Button
-          ref={previewButton}
-          appearance="secondary"
-          startIcon={FileDiff}
-          disabled={checking}
-          onClick={() => void preview()}
-        >
-          {checking ? "Checking…" : "Preview changes"}
-        </Button>
+        {previewTrigger}
       </div>
-      {error && (
-        <Text role="alert" color="danger">
-          Couldn’t load pending changes. {error}
-        </Text>
-      )}
-      {checking && <LoadingPanel label="Checking pending changes…" />}
-      {plan && (
-        <section className="panel summary" aria-labelledby="pending-title">
-          <div className="bar">
-            <Heading level={2} id="pending-title">
-              Pending changes
-            </Heading>
-            <Button
-              appearance="secondary"
-              onClick={() => {
-                setPlan(undefined);
-                previewButton.current?.focus();
-              }}
-            >
-              Close preview
-            </Button>
-          </div>
-          <PlanView plan={plan} />
-        </section>
-      )}
       {history.length === 0 ? (
         <Empty title="No syncs yet">
           <p>

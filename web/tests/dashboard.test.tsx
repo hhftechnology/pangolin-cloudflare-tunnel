@@ -313,10 +313,12 @@ it("pauses, syncs and previews changes from the header", async () => {
     ["POST", "/sync", "csrf-test"],
   ]);
   await user.click(screen.getByRole("button", { name: "Preview changes" }));
-  const dialog = await screen.findByRole("region", { name: "Pending changes" });
-  expect(within(dialog).getAllByText("new.example.com").length).toBeGreaterThan(
-    0,
-  );
+  const dialog = await screen.findByRole("complementary", {
+    name: "Pending changes",
+  });
+  expect(
+    (await within(dialog).findAllByText("new.example.com")).length,
+  ).toBeGreaterThan(0);
   expect(
     within(dialog).getByText(/Routes added outside this service stay/),
   ).toBeDefined();
@@ -581,7 +583,11 @@ it("aborts a pending preview and never shows its late answer over Services", asy
   await user.click(
     await screen.findByRole("button", { name: "Preview changes" }),
   );
-  expect(screen.getByRole("button", { name: "Checking…" })).toBeDefined();
+  expect(
+    within(
+      screen.getByRole("complementary", { name: "Pending changes" }),
+    ).getByText("Checking pending changes…"),
+  ).toBeDefined();
   const pending = calls.find((c) => c.path === "/plan")?.signal;
   expect(pending?.aborted).toBe(false);
   await user.click(screen.getByRole("link", { name: "Services" }));

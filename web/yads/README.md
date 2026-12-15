@@ -2,7 +2,7 @@
 
 Unmodified registry sources from [Nathan Sanders' YADS at f921bb14](https://github.com/nathan-sanders/yet-another-design-system/tree/f921bb14cc083980e1c6474af7c770809915e3ac). The MIT license is included here and in the production assets.
 
-Registry entries are theme, button, badge, input, field, checkbox, dialog, select, switch, banner, accordion, alert dialog, link, metric (and its trend badge), segmented control, skeleton, toast, nav (SideNav and MobileNav), app shell, and top bar plus their runtime dependencies. Files preserve the upstream src directory structure. Update from the upstream registry as a unit. Keep the token layer untouched. The dashboard selects the documented Stone neutral ramp, soft radius and Blue primary using HTML data attributes.
+Registry entries are theme, button, badge, input, field, checkbox, dialog, select, switch, banner, accordion, alert dialog, link, metric (and its trend badge), segmented control, skeleton, toast, nav (SideNav and MobileNav), app shell, top bar, and panel plus their runtime dependencies. Files preserve the upstream src directory structure. Update from the upstream registry as a unit. Keep the token layer untouched. The dashboard selects the documented Stone neutral ramp, soft radius and Blue primary using HTML data attributes.
 
 ## Dashboard conventions
 
@@ -19,6 +19,14 @@ Registry entries are theme, button, badge, input, field, checkbox, dialog, selec
   `Metric`, `SegmentedControl`, `Skeleton`, and `Accordion` for their
   matching patterns. Use field descriptions for examples, not placeholders.
   Keep any layout spacing the application owns on the 4 px grid.
+- Keep the page shell visible during navigation. Use the native fast duration
+  and standard easing for short content motion, and omit it for reduced motion.
+  Use `Skeleton.Text` and shape-matched `Skeleton` blocks for first loads.
+  Keep existing content visible while refreshing the same view.
+- Use the native `Panel` for non-modal context beside a page (the Activity
+  preview); leave transactional editing and destructive confirmation in
+  `Dialog` and `AlertDialog`. Panel pushes the page aside at desktop widths
+  and stacks beneath it on phones.
 - Browser checks exercise all five tabs in both themes and on desktop and
   mobile, plus the rail's 224/56 px transition and the theme's reduced-motion
   handling. Capture evidence locally only; CI runs functional tests.

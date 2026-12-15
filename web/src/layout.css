@@ -1,3 +1,12 @@
+@keyframes route-enter {
+  from {
+    translate: 0 var(--spacing);
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
 @layer base {
   body {
     background: var(--surface-canvas);
@@ -23,6 +32,16 @@
   }
 }
 @layer components {
+  .route-enter {
+    /* Keep the new screen visible from its first frame. Never fade the
+       entire dashboard to transparent while changing routes. */
+    animation: route-enter var(--transition-duration-fast) var(--ease-standard);
+  }
+
+  .traffic-chart-placeholder {
+    aspect-ratio: 760 / 256;
+  }
+
   .line,
   .bar {
     display: flex;

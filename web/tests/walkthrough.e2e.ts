@@ -195,13 +195,13 @@ test(`walkthrough (${label})`, async ({ page, baseURL }, info) => {
   await step("preview of the next sync", async () => {
     await page.getByRole("button", { name: "Preview changes" }).click();
     await expect(
-      page.getByRole("region", { name: "Pending changes" }),
+      page.getByRole("complementary", { name: "Pending changes" }),
     ).toBeVisible();
   });
   await step("preview closed", async () => {
-    await page.getByRole("button", { name: "Close preview" }).click();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
     await expect(
-      page.getByRole("region", { name: "Pending changes" }),
+      page.getByRole("complementary", { name: "Pending changes" }),
     ).toBeHidden();
   });
 

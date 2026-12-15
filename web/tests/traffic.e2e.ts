@@ -82,6 +82,79 @@ test("traffic dashboard reads all profiles, changes scope and time window, and i
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
+test("revisiting Traffic keeps its scope, chart and loaded time window during revalidation", async ({
+  page,
+  baseURL,
+}, testInfo) => {
+  await blockOtherOrigins(page, baseURL!);
+  let finish = () => {};
+  const pausedResponse = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let delay = true;
+  await page.route("**/api/traffic?*", async (route) => {
+    if (delay) await pausedResponse;
+    await route.fulfill({ json: trafficTree, headers: { ETag: '"tree"' } });
+  });
+  await page.route("**/api/traffic/series?*", (route) =>
+    route.fulfill({
+      json: { buckets: trafficBuckets },
+      headers: { ETag: '"series"' },
+    }),
+  );
+  await signIn(page);
+  const nav = page.locator("nav[data-wide-nav]");
+  await nav.getByRole("link", { name: "Traffic" }).click();
+  try {
+    await expect(
+      page.getByRole("status").filter({ hasText: "Loading traffic…" }),
+    ).toHaveCount(1);
+    await expect(page.locator(".traffic-chart-placeholder")).toBeVisible();
+    if (process.env.TRAFFIC_SCREENSHOTS === "1" && !process.env.CI)
+      await page.screenshot({
+        path: testInfo.outputPath("traffic-first-load.png"),
+      });
+  } finally {
+    delay = false;
+    finish();
+  }
+  await expect(
+    page.getByRole("img", { name: "Cloudflare edge traffic for All tunnels" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Expand example.com" }).click();
+  await page.getByRole("button", { name: /grafana.example.com/ }).click();
+  await page.getByRole("radio", { name: "Last 7 days" }).click();
+  const chart = page.getByRole("img", {
+    name: "Cloudflare edge traffic for grafana.example.com",
+  });
+  await expect(chart).toBeVisible();
+  await nav.getByRole("link", { name: "Settings" }).click();
+  await expect(chart).toBeHidden();
+  const recheck = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route("**/api/traffic?*", async (route) => {
+    await recheck;
+    await route.fulfill({ json: trafficTree });
+  });
+  await page.route("**/api/traffic/series?*", async (route) => {
+    await recheck;
+    await route.fulfill({ json: { buckets: trafficBuckets } });
+  });
+  try {
+    await page.goBack();
+    await expect(chart).toBeVisible();
+    await expect(
+      page.getByRole("radio", { name: "Last 7 days" }),
+    ).toBeChecked();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Loading traffic…" }),
+    ).toHaveCount(0);
+  } finally {
+    finish();
+  }
+});
+
 if (process.env.TRAFFIC_SCREENSHOTS === "1" && !process.env.CI) {
   for (const theme of ["light", "dark"] as const) {
     test(`traffic private captures in ${theme}`, async ({
